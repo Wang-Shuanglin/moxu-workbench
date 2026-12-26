@@ -1,0 +1,84 @@
+.desk17 {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.desk17 b svg,
+.desk17 summary svg {
+  vertical-align: -3px;
+  color: var(--green);
+  margin-right: 4px;
+}
+.desk17 summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--green);
+  padding: 4px 0;
+}
+.desk17 textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 64px;
+}
+.desk17 p {
+  white-space: pre-wrap;
+  line-height: 1.75;
+  margin: 5px 0;
+}
+.desk17 blockquote,
+.excerpt17 {
+  background: var(--nav);
+  display: block;
+  border-left: 3px solid var(--green);
+  padding: 7px 10px;
+  margin: 6px 0;
+  max-height: 140px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 13px;
+  width: 100%;
+}
+.desk17 blockquote button {
+  display: block;
+  color: var(--green);
+  font-weight: 600;
+}
+.note17 {
+  border-top: 1px solid var(--line);
+  padding: 9px 0;
+}
+.desk17 .qLink,
+.foot .qLink {
+  color: var(--green);
+  font-size: 13px;
+}
+.desk17 .btn {
+  justify-content: center;
+}
+.desk17 small {
+  display: block;
+}
+.handoff17 {
+  margin: 0 0 8px;
+}
+.handoff17[open] {
+  display: block;
+}
+.handoff17[open] > b {
+  display: block;
+  margin-top: 10px;
+}
+.handoff17 > details {
+  margin: 5px 0;
+  max-height: 260px;
+  overflow: auto;
+}
+.home17 {
+  margin-bottom: 16px;
+}
+#authorDesk,
+#ledgerDesk {
+  scroll-margin-top: 12px;
+}
