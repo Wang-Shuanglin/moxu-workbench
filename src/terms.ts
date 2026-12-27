@@ -1,3 +1,4 @@
+// 全站统一术语与展示名称映射（避免在界面中暴露 agy/dsh/chat 等内部代号或混用多套称谓）。
 export const PROVIDER_NAMES: Record<string, string> = {
   off: '手动模式',
   codex: 'Codex',

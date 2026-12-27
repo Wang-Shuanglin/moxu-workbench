@@ -1609,6 +1609,10 @@ kbd {
 .reviewActions .plain {
   min-height: 29px;
 }
+.reviewItem > small {
+  display: block;
+  margin-top: 3px;
+}
 .chapterBadge {
   display: inline-flex;
   align-items: center;

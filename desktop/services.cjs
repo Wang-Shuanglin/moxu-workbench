@@ -34,6 +34,7 @@ function detect() {
         .map((d) => path.join(folder, d, 'app', 'resources', 'codex.exe'))
         .find((f) => fs.existsSync(f))
     } catch {}
+    // WindowsApps 目录默认禁止普通权限列举，改查当前用户 Appx 注册表以动态获取最新安装目录。
     if (!codex && process.platform === 'win32') {
       try {
         const regBase =

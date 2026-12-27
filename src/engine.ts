@@ -536,7 +536,7 @@ export async function verify() {
   set({ b: fresh })
   return fresh
 }
-// Chapter transitions are explicit. Navigation can inspect a stage without buying a request.
+// 阶段切换必须由显式操作触发；点击侧栏或顶部阶段条只做只读浏览，不改变草稿阶段也不发模型请求。
 export function interruptedStep(d) {
   const last = d?.runs?.at(-1)
   return d?.pendingStep || d?.auto?.at || (last && last.state !== 'done' && !last.dismissed ? last.kind : '')
@@ -732,6 +732,7 @@ export function chooseProposal(accept) {
   set({ side: '任务', inspect: false })
   return flush()
 }
+// 手动编辑或修订采稿后保留既有摘要与总览更新，仅标记为过期并阻止直接定稿，防止手填成果静默丢失。
 function staleFacts(d) {
   const hasFacts = !!(d.summary?.trim() || d.changes?.length || d.next?.trim())
   return {

@@ -1,3 +1,4 @@
+// 撰写、审核、修订、定稿与章节目录共用的纸面容器与章节状态徽章，统一排版偏好与工具栏行为。
 import React, { useEffect, useRef } from 'react'
 import { Check, Copy, Download, History, Maximize, Minimize } from 'lucide-react'
 import { S, set, setTypography, statusOf, guard, run, toast } from './engine'

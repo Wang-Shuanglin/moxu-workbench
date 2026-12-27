@@ -193,7 +193,7 @@ export function conflicts(b) {
   return out
 }
 
-// v1.7. These checks also run at the SQLite transaction boundary.
+// 跨章完整性与台账校验规则：前端核对页与 SQLite 定稿事务边界共用此套检查。
 export const pendingAuthor = (d) => (d.authorNotes || []).filter((x) => !x.closed)
 export const factName = (c) =>
   c.group +
