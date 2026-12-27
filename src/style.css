@@ -752,12 +752,26 @@ kbd {
   min-height: 0;
   grid-template-columns: minmax(0, 1fr) clamp(314px, 27vw, 440px);
 }
+.chaptersWorkspace {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  grid-template-columns: clamp(220px, 21vw, 316px) minmax(0, 1fr);
+}
+.chaptersWorkspace.focus,
+.review.focus {
+  grid-template-columns: minmax(0, 1fr);
+}
 .finalWorkspace {
   display: grid;
   flex: 1;
   min-height: 0;
   min-width: 0;
   grid-template-columns: clamp(192px, 16vw, 270px) minmax(0, 1fr) clamp(326px, 28vw, 450px);
+}
+.finalWorkspace.twoCol {
+  grid-template-columns: minmax(0, 1fr) clamp(345px, 32vw, 480px);
 }
 .finalWorkspace.sealedView {
   grid-template-columns: clamp(220px, 20vw, 328px) minmax(0, 1fr);
@@ -1142,6 +1156,11 @@ kbd {
   color: var(--green);
   font-weight: 600;
 }
+.stageLine .viewing {
+  color: var(--green);
+  font-weight: 600;
+  box-shadow: inset 0 -2px var(--green);
+}
 .stageLine .halt {
   color: var(--warn);
   background: var(--cream);
@@ -1447,8 +1466,14 @@ kbd {
   .writing:not(.focus) {
     grid-template-columns: minmax(0, 1fr) 285px;
   }
-  .finalWorkspace:not(.sealedView):not(.focus) {
+  .finalWorkspace:not(.sealedView):not(.focus):not(.twoCol) {
     grid-template-columns: 166px minmax(0, 1fr) 303px;
+  }
+  .finalWorkspace.twoCol:not(.focus) {
+    grid-template-columns: minmax(0, 1fr) 330px;
+  }
+  .chaptersWorkspace:not(.focus) {
+    grid-template-columns: 210px minmax(0, 1fr);
   }
   .finalWorkspace .dirHead {
     padding: 10px 8px;
@@ -1471,9 +1496,6 @@ kbd {
   }
   .finalWorkspace .sheet input {
     font-size: 20px;
-  }
-  .finalWorkspace .sheet textarea {
-    font-size: 16px !important;
   }
 
   .chapters {
@@ -1728,6 +1750,43 @@ kbd {
 .reviewSide > .stack > * {
   flex-shrink: 0;
 }
+.batchFeedback {
+  flex-shrink: 0;
+  background: var(--nav);
+  color: var(--green);
+  border-bottom: 1px solid var(--line);
+  padding: 6px 20px;
+  font-size: 13px;
+  justify-content: center;
+  gap: 18px;
+}
+.batchFeedback .qLink {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.btn.batchAction {
+  justify-content: center;
+  font-size: 12px;
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 38%, var(--line));
+  background: var(--paper);
+  padding: 7px 10px;
+}
+.btn.batchAction:not(:disabled):hover {
+  background: var(--nav);
+  border-color: var(--green);
+}
+.btn.batchAction span {
+  border-radius: 12px;
+  background: var(--green);
+  color: var(--paper);
+  padding: 0 7px;
+  line-height: 1.6;
+}
+.batchChoices,
+.report16 .reviewCounts + .row {
+  margin: 9px 0;
+}
 .jobBar {
   font-size: 13px;
   padding: 10px 20px 8px;
@@ -1973,5 +2032,73 @@ kbd {
   }
   .assistant .tabs button {
     font-size: 13px;
+  }
+}
+
+/* v1.9 unified layout & settings */
+.typoVal {
+  min-width: 20px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.sheetHead {
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.footMeta {
+  gap: 8px;
+}
+.qLink,
+.inkLink {
+  color: var(--green);
+  font-weight: 600;
+  font-size: 12px;
+  gap: 4px;
+}
+.qLink:hover:not(:disabled),
+.inkLink:hover:not(:disabled) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.reviewSummaryCard {
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--nav);
+  border: 1px solid var(--line);
+}
+.subTabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: 9px;
+  background: var(--nav);
+  border: 1px solid var(--line);
+}
+.subTabs button {
+  justify-content: center;
+  padding: 6px 4px;
+  font-size: 12px;
+  border-radius: 6px;
+  color: var(--soft);
+  white-space: nowrap;
+}
+.subTabs button[aria-pressed='true'] {
+  background: var(--paper);
+  color: var(--green);
+  font-weight: 600;
+  box-shadow: 0 1px 3px #0001;
+}
+.settingsTabs {
+  margin: 0;
+}
+.settingsGrid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+@media (max-width: 900px) {
+  .settingsGrid2 {
+    grid-template-columns: 1fr;
   }
 }

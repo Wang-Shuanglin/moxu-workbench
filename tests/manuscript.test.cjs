@@ -8,7 +8,7 @@ const { start } = require('../desktop/import.cjs')
 const { selectText, encode, saveText } = require('../desktop/manuscript.cjs')
 const { unzipSync, strFromU8 } = require('fflate')
 const { setup } = require('./workflow-helper.cjs')
-function fixture(t, count = 24) {
+function fixture(t, count = 31) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moxu-export-'))
   const s = new Shelf(path.join(dir, 'books'))
   t.after(() => s.close())
@@ -51,8 +51,8 @@ test('正文只取有效定稿，卷、范围、单章、当前草稿相互隔�
   const { s, b, opt } = fixture(t)
   const pick = (...args) => selectText(s, opt(...args))
   const all = pick('all')
-  assert.equal(all.chapters.length, 24)
-  assert.equal(pick('volume', { volume: '次卷' }).chapters.length, 14)
+  assert.equal(all.chapters.length, 31)
+  assert.equal(pick('volume', { volume: '次卷' }).chapters.length, 21)
   assert.deepEqual(
     pick('range', { from: 9, to: 11 }).chapters.map((c) => c.n),
     [9, 10, 11],
@@ -64,23 +64,23 @@ test('正文只取有效定稿，卷、范围、单章、当前草稿相互隔�
   const txt = encode(all).toString('utf8')
   assert(!/草稿|禁止导出|不导出/.test(txt))
   assert(txt.includes('甲 & 乙，\r\n\r\n\t“海面” 🌊'))
-  const draft = pick('draft', { n: 25 })
+  const draft = pick('draft', { n: 32 })
   assert.match(draft.filename, /未定稿\.txt$/)
-  assert.equal(encode(draft).toString(), '第25章 远行\r\n\r\n新的草稿。')
+  assert.equal(encode(draft).toString(), '第32章 远行\r\n\r\n新的草稿。')
   const doc = unzipSync(encode(pick('all', { format: 'docx' })))
   const word = strFromU8(doc['word/document.xml'])
-  assert.equal(word.match(/w:pageBreakBefore/g).length, 23)
-  assert.equal(word.match(/Heading1/g).length, 24)
-  assert.match(word, /光 &lt;24&gt;/)
+  assert.equal(word.match(/w:pageBreakBefore/g).length, 30)
+  assert.equal(word.match(/Heading1/g).length, 31)
+  assert.match(word, /光 &lt;31&gt;/)
   assert.match(word, /甲 &amp; 乙/)
   assert(!/草稿|禁止导出/.test(word))
   for (const o of [
-    { scope: 'range', from: 1, to: 25 },
+    { scope: 'range', from: 1, to: 32 },
     { scope: 'range', from: 5, to: 3 },
-    { scope: 'draft', n: 24 },
+    { scope: 'draft', n: 31 },
     { scope: 'all', id: 'other' },
     { scope: 'all', revision: 0 },
-    { scope: 'chapter', n: 25 },
+    { scope: 'chapter', n: 32 },
     { scope: 'archive' },
   ])
     assert.throws(() => pick(o.scope, o))
@@ -99,11 +99,11 @@ test('取消、拒绝覆盖、文件版本变化和书库保护均不写入', as
   assert.equal(await saveText({ ...args, choose: async () => null }), false)
   assert(!fs.existsSync(dest))
   await assert.rejects(saveText({ ...args, choose: async () => path.join(s.folder, '误操作.txt') }), /书库/)
-  await assert.rejects(saveText({ ...args, options: opt('draft', { n: 25 }) }), /未定稿/)
+  await assert.rejects(saveText({ ...args, options: opt('draft', { n: 32 }) }), /未定稿/)
   fs.writeFileSync(dest, '保留')
   assert.equal(await saveText(args), false)
   assert.equal(fs.readFileSync(dest, 'utf8'), '保留')
-  assert.equal((await saveText({ ...args, confirm: async () => true })).count, 24)
+  assert.equal((await saveText({ ...args, confirm: async () => true })).count, 31)
   const old = fs.readFileSync(dest, 'utf8')
   await assert.rejects(
     saveText({
@@ -145,36 +145,36 @@ test('跳过审核时保留作者确认，定稿和重开后记录可追溯，�
   const { e, calls } = setup(s)
   assert.equal(e.statusOf(b, b.chapters[0]).audit, '审稿记录未知')
   assert.equal(e.statusOf(b).audit, '已有报告 · 版本未知')
-  e.patchDraft({ body: '重写后的第25章。' })
+  e.patchDraft({ body: '重写后的第32章。' })
   e.submit(true)
   assert.equal(e.statusOf(e.S.b).state, '待确认')
   assert.equal(e.statusOf(e.S.b).audit, '已跳过 AI 审核')
   await e.flush()
-  assert.throws(() => s.finish(25, s.meta().revision, false))
+  assert.throws(() => s.finish(32, s.meta().revision, false))
   e.patchDraft({ stale: false }, false)
   await e.finish(false)
-  assert.equal(s.meta().latest, 24)
+  assert.equal(s.meta().latest, 31)
   e.patchDraft({ noChanges: true }, false)
   await e.finish(false)
   assert.equal(calls.length, 0)
-  assert.equal(s.meta().latest, 25)
+  assert.equal(s.meta().latest, 32)
   const id = s.id
   s.close()
   s.open(id)
   const saved = s.verify()
   assert.equal(e.statusOf(saved, saved.chapters.at(-1)).audit, '已跳过 AI 审核')
-  assert.equal(selectText(s, opt('all')).chapters.length, 25)
-  assert.equal(unpack(s.export()).auditTrail[25].audit, 'skipped')
+  assert.equal(selectText(s, opt('all')).chapters.length, 32)
+  assert.equal(unpack(s.export()).auditTrail[32].audit, 'skipped')
   const rolled = s.rollback(b.versions[0].id)
-  assert.equal(rolled.latest, 24)
-  assert(!rolled.auditTrail?.[25])
+  assert.equal(rolled.latest, 31)
+  assert(!rolled.auditTrail?.[32])
   assert(
     !encode(selectText(s, opt('all')))
       .toString()
       .includes('重写后的'),
   )
   const rev = s.save({ draft: { ...b.draft, body: '另一版正文', noChanges: true } }, rolled.revision)
-  s.finish(25, rev, false)
+  s.finish(32, rev, false)
   const text = encode(selectText(s, opt('all'))).toString()
   assert(!text.includes('重写后的') && text.includes('另一版正文'))
 })

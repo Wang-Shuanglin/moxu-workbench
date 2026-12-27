@@ -1,5 +1,6 @@
-import {pendingAuthor} from './policy.mjs'
-import React, { useState, useMemo } from 'react'
+import { BatchButton } from './workflow17'
+import { pendingAuthor } from './policy.mjs'
+import React, { useState, useMemo, useEffect } from 'react'
 import {
   Check,
   ChevronDown,
@@ -31,12 +32,16 @@ import {
   restoreVersion,
   budget,
   finishBlock,
-  maxCalls,
+  draftPage,
+  workItems,
+  interruptedStep,
   reviewItems,
   online,
   setDecision,
   decideChanges,
   acceptLowRisk,
+  batchRows,
+  batchLocked,
   expiredReview,
   toast,
   applyBody,
@@ -101,9 +106,7 @@ export function BudgetPanel({ compact = false }) {
               </button>
             ))}
           </div>
-          <p>
-            {s.desc}。本书实际最多 {rounds(b)} 轮。模型与思考等级保持不变。
-          </p>
+          <p>{s.desc}。模型与思考等级保持不变。</p>
           <label className="row between">
             每章请求上限
             <input
@@ -120,9 +123,19 @@ export function BudgetPanel({ compact = false }) {
           <small>0 表示不限。仅统计新版章节任务，失败重试也可能计费。到达上限后可调整预算并继续。</small>
         </>
       )}
-      {b.draft && (
+      {compact && (
+        <div className="row between wrap">
+          <small>
+            按阶段执行{left != null ? ' · 剩余 ' + left + ' 次' : ''} · 复用不计费
+          </small>
+          <button className="qLink" onClick={guard(() => go('settings', { settingsTab: 'rules' }))}>
+            调整策略与预算
+          </button>
+        </div>
+      )}
+      {!compact && b.draft && (
         <small>
-          自动流程最多再发 {maxCalls()} 次{left != null ? ' · 预算剩余 ' + left + ' 次' : ''}
+          按阶段执行，修订与复审分别触发{left != null ? ' · 预算剩余 ' + left + ' 次' : ''}
           。已复用步骤不计费。
         </small>
       )}
@@ -139,7 +152,7 @@ export function Planner() {
   const display = saved ? d.outline : proposal
   return (
     <div className="stack compact plan16">
-      <BudgetPanel />
+      <BudgetPanel compact />
       <div>
         <h3>本章规划</h3>
         <small>
@@ -151,8 +164,7 @@ export function Planner() {
           className="btn"
           disabled={!!S.busy}
           onClick={() => {
-            if (!saved || window.confirm('重新整理规划？原版本可以恢复。'))
-              patchDraft({ outline: proposal })
+            if (!saved || window.confirm('重新整理规划？原版本可以恢复。')) patchDraft({ outline: proposal })
           }}
         >
           {saved ? '重新整理' : '采用本地规划'}
@@ -190,138 +202,66 @@ export function Planner() {
   )
 }
 function stageRows() {
-  const b = S.b,
-    d = b.draft,
-    live = S.live,
-    r = d.runs || [],
-    latest = r.at(-1)
-  const candidates = context(b, '').filter((c) => c.selected)
-  const check = outstanding(d).length
-  const pending = d.changes.filter((c) => needsDecision(d, c)).length
-  const audited = d.report && !expiredReview(d)
-  const revise = r.filter((x) => x.state === 'done' && ['selection', 'revise'].includes(x.kind))
-  const facts = d.summary?.trim() && !d.stale && !!(applied(d).length || d.noChanges)
+  const d = S.b.draft,
+    p = draftPage(d),
+    live = S.live
+  const progress = ['write', 'review', 'revise', 'final'].indexOf(live ? S.flow?.stepPage || p : p)
+  const viewing = ['write', 'review', 'revise', 'final'].indexOf(S.page)
   const rows = [
-    ['准备', '资料', candidates.length + ' 份参考资料可用。实际采用的条目见每一步记录。', true],
+    ['撰写', 'write', count(d.body) + ' 字 · ' + (d.title || '标题待填写'), !!d.body.trim()],
+    ['审核', 'review', (!expiredReview(d) && d.report) || 'AI 审核与作者批注', progress > 1],
     [
-      '规划',
-      '规划',
-      d.outline?.scenes || d.goal || '尚无本章规划，可按需补充。',
-      !!(d.goal || d.outline?.scenes),
+      '修订',
+      'revise',
+      workItems().length + ' 条待修订 · ' + (d.revisionLog?.length || 0) + ' 条已处理',
+      progress === 3 && !!d.baseline,
     ],
-    ['正文', '任务', count(d.body) + ' 字 · ' + (d.title || '标题待填写'), !!d.body.trim()],
-    [
-      '审核',
-      'review',
-      audited
-        ? d.report
-        : d.audit === 'skipped'
-          ? '作者选择跳过审核'
-          : expiredReview(d)
-            ? '旧报告已过期'
-            : '尚未审核',
-      !!audited,
-    ],
-    [
-      '修订复审',
-      'review',
-      revise.length + ' 次修订 · ' + check + ' 条严重问题待处理',
-      !!revise.length && !!audited && !check,
-    ],
-    ['总览核对', 'final', pending + ' 项待核对 · ' + applied(d).length + ' 项拟写入', !!facts && !pending],
-    ['定稿', 'final', finishBlock(d) || '核对完成，等待作者确认', false],
+    ['定稿', 'final', progress === 3 ? finishBlock(d) || '等待作者确认' : '核对摘要与总览更新', false],
   ]
-  const chapterStage = {
-    goal: 1,
-    outline: 1,
-    write: 2,
-    review: live?.previous?.length || d.auto?.round ? 4 : 3,
-    revise: 4,
-    selection: 4,
-    changes: 5,ledger:5,
-  }
-  const interrupted = !live && latest && latest.state !== 'done' && !latest.dismissed
-  const current = live
-    ? chapterStage[live.kind]
-    : interrupted
-      ? chapterStage[latest.kind]
-      : !d.body
-        ? 2
-        : check || d.accepted?.length
-          ? 3
-          : d.pendingStep || d.auto
-            ? chapterStage[d.pendingStep || d.auto?.at]
-            : S.page === 'final'
-              ? finishBlock(d)
-                ? 5
-                : 6
-              : S.page === 'review'
-                ? 3
-                : 2
-  return { rows, current, interrupted }
+  if (progress === 3 && !d.baseline) rows[2][0] = '跳过修订'
+  return { rows, progress, viewing, interrupted: !live && !!interruptedStep(d) }
 }
 export function StageBar() {
-  const [index, select] = useState(-1)
   const [hide, fold] = useState(localStorage.hideFlow === 'yes')
   const d = S.b?.draft
-  if (!d || S.reading || S.focus || !['write', 'review', 'final'].includes(S.page)) return null
-  const { rows, current, interrupted } = stageRows(),
-    picked = rows[index]
-  async function view() {
-    const dest = picked[1]
-    if (['final', 'review'].includes(dest)) await go(dest)
-    else {
-      await go('write')
-      set({ side: dest })
-    }
-    select(-1)
-  }
+  if (!d || S.reading || S.focus || !['write', 'review', 'revise', 'final'].includes(S.page)) return null
+  const { rows, progress, viewing, interrupted } = stageRows()
   return (
     <div className="qStage">
       <div className="stageLine">
         <button
-          title={hide ? '展开流程' : '收起流程'}
+          title={hide ? '展开流程条' : '收起流程条'}
           onClick={() => {
             localStorage.hideFlow = hide ? 'no' : 'yes'
             fold(!hide)
-            select(-1)
           }}
         >
           {hide ? <ChevronDown /> : <ChevronUp />} 第 {d.n} 章
         </button>
         {hide ? (
           <small>
-            {S.busy || rows[current]?.[0]} · {strategy(S.b).name}
+            当前进度：{S.busy || rows[progress]?.[0]} · {strategy(S.b).name}
           </small>
         ) : (
-          rows.map(([label, , , done], i) => (
+          rows.map(([label, dest, tip, done]: any, i) => (
             <button
-              key={i}
-              aria-pressed={i === index}
-              onClick={() => select(i === index ? -1 : i)}
+              key={dest}
+              title={tip}
+              aria-current={viewing === i ? 'step' : undefined}
+              onClick={guard(() => go(dest))}
               className={
                 (done ? 'done ' : '') +
-                (current === i ? 'present ' : '') +
-                (interrupted && current === i ? 'halt' : '')
+                (progress === i ? 'present ' : '') +
+                (viewing === i ? 'viewing ' : '') +
+                (interrupted && progress === i ? 'halt' : '')
               }
             >
-              <i>{current === i && interrupted ? '!' : done ? <Check /> : i + 1}</i>
+              <i>{progress === i && interrupted ? '!' : done ? <Check /> : i + 1}</i>
               {label}
             </button>
           ))
         )}
       </div>
-      {picked && !hide && (
-        <div className="stageDetail">
-          <span>{picked[2]}</span>
-          <button onClick={guard(view)}>
-            查看{picked[0]} <ArrowRight />
-          </button>
-          <button aria-label="关闭阶段详情" onClick={() => select(-1)}>
-            <X />
-          </button>
-        </div>
-      )}
     </div>
   )
 }
@@ -437,6 +377,8 @@ export function Continuity({ overview = false }) {
 
 function ReviewEntry({ t, disabled }) {
   const done = ['已解决', '手动解决', '作者忽略'].includes(t.status)
+  const accepted = S.b.draft.accepted || [],
+    chosen = accepted.includes(t.key)
   return (
     <div className="check16">
       <b>
@@ -449,11 +391,22 @@ function ReviewEntry({ t, disabled }) {
         <div className="row wrap">
           {!done ? (
             <>
+              <button
+                className="btn"
+                onClick={() =>
+                  patchDraft(
+                    { accepted: chosen ? accepted.filter((k) => k !== t.key) : [...accepted, t.key] },
+                    false,
+                  )
+                }
+              >
+                {chosen ? '移出修订' : '加入修订'}
+              </button>
               <button className="btn" onClick={() => setDecision(t.key, '手动解决')}>
-                确认手动解决
+                标记已解决
               </button>
               <button className="btn plain" onClick={() => setDecision(t.key, '作者忽略')}>
-                确认忽略
+                保留原文（忽略）
               </button>
             </>
           ) : (
@@ -470,7 +423,7 @@ export function IssueSummary() {
   const d = S.b.draft,
     list = tickets(d),
     critical = outstanding(d),
-    locked = !!(S.busy || d.auto || d.pendingStep)
+    locked = !!(S.busy || d.proposal || interruptedStep(d))
   const runs = d.runs || [],
     last = runs.findLast((x) => x.kind === 'review' && x.state === 'done')
   const edit = runs.findLast((x) => x.old && x.state === 'done')
@@ -497,6 +450,15 @@ export function IssueSummary() {
             </div>
           ))}
         </div>
+        {!!batchRows('tickets').length && (
+          <>
+            <div className="row wrap">
+              <BatchButton kind="enqueue" disabled={locked} />
+              <BatchButton kind="tickets" disabled={locked} />
+            </div>
+            <small>含历史意见与 {critical.length} 条严重意见。标记已解决会移出待修订清单，不会修改正文。</small>
+          </>
+        )}
         {last && (
           <small>
             最近报告 · {last.notes?.length || 0} 条意见 · 新发现{' '}
@@ -515,6 +477,9 @@ export function IssueSummary() {
               <ReviewEntry t={t} key={t.key} disabled={locked} />
             ))}
           </details>
+        )}
+        {critical.some((t) => !reviewItems(S.b).some((x) => x.key === t.key)) && (
+          <small>以下历史意见尚无明确结论。请对照现稿，按需加入修订或确认处理结果。</small>
         )}
         {critical
           .filter((t) => !reviewItems(S.b).some((y) => y.key === t.key))
@@ -579,9 +544,7 @@ export function IssueDiff({ x }) {
   const other = changes.filter((c) => !used.has(c))
   const item = (c, i) => (
     <div className="qDiffLine" key={i}>
-      <small>
-        {c.start < 0 ? '标题' : '原稿第 ' + x.old.slice(0, c.start).split(/\n+/).length + ' 段'}
-      </small>
+      <small>{c.start < 0 ? '标题' : '原稿第 ' + x.old.slice(0, c.start).split(/\n+/).length + ' 段'}</small>
       <span className="remove">{c.old}</span> <span className="add">{c.now}</span>
     </div>
   )
@@ -592,8 +555,7 @@ export function IssueDiff({ x }) {
       {fixes.map(({ f, unique, hits }, i) => (
         <details key={i}>
           <summary>
-            {f.message} ·{' '}
-            {!unique ? '无法唯一定位' : hits.length ? hits.length + ' 处变化' : '未定位到改动'}
+            {f.message} · {!unique ? '无法唯一定位' : hits.length ? hits.length + ' 处变化' : '未定位到改动'}
           </summary>
           <blockquote>{f.quote}</blockquote>
           {hits.map(item)}
@@ -619,8 +581,8 @@ export function CheckList() {
     pending = d.changes.filter((c) => needsDecision(d, c)).length
   const lines = [
     [d.body.trim() && d.title.trim(), '标题与正文'],
-    ...(pendingAuthor(d).length||d.authorInput?.text?.trim()?[[false,'作者意见待处理']]:[]),
-    ...(d.supplement?.rows.some(x=>!x.decision)?[[false,'补查待处理']]:[]),
+    ...(pendingAuthor(d).length || d.authorInput?.text?.trim() ? [[false, '作者意见待处理']] : []),
+    ...(d.supplement?.rows.some((x) => !x.decision) ? [[false, '补查待处理']] : []),
     [
       !n && !d.accepted?.length && !d.pendingStep && !d.auto,
       n
@@ -673,6 +635,14 @@ export function ChangeGroups({ onEdit }) {
     d = b.draft
   const [only, filter] = useState(false)
   const pending = d.changes.filter((x) => needsDecision(d, x))
+  const eligible = batchRows('accept'),
+    priority = eligible.filter(
+      (x) =>
+        risky(
+          x,
+          b.cards.find((c) => c.id === x.id),
+        ) || !matchesEvidence(d, x),
+    )
   if (!d.changes.length) return null
   const groups = [...new Set<string>(d.changes.map((x) => x.group))]
   return (
@@ -685,10 +655,29 @@ export function ChangeGroups({ onEdit }) {
           {only ? '显示全部' : '只看待核对'}
         </button>
       </div>
-      <button className="btn" disabled={!!S.busy || !pending.length} onClick={acceptLowRisk}>
-        接受有依据的低风险项
-      </button>
-      <small>人物、伏笔、世界设定、状态变更、库存和无准确引文等请逐项处理。拒绝的项目不会入库。</small>
+      {!!pending.length && (
+        <>
+          <div className="row wrap batchChoices">
+            <BatchButton kind="accept" />
+
+            {eligible.length > priority.length && (
+              <button className="btn" disabled={batchLocked('accept')} onClick={acceptLowRisk}>
+                接受有依据的低风险项
+              </button>
+            )}
+          </div>
+          <small>
+            全部确认覆盖各组待核对项，含 {priority.length}{' '}
+            项重点或缺少依据的更新。存疑项单独确认，已拒绝项不入库。点击「确认定稿」后才更新总览。
+          </small>
+          {batchRows('doubtful').length > 0 && (
+            <div className="row wrap batchChoices">
+              <BatchButton kind="doubtful" />
+              <small>仅用于已复核的存疑项</small>
+            </div>
+          )}
+        </>
+      )}
       {groups.map((g) => {
         const list = d.changes.filter((x) => x.group === g),
           todo = list.filter((x) => needsDecision(d, x))
@@ -760,14 +749,14 @@ export function VersionPanel({ archive = null }: any) {
     <div className="stack version16">
       {!archive && (
         <button className="btn" disabled={!!S.busy} onClick={guard(() => checkpointDraft())}>
-          保存当前完整版本
+          保存当前草稿版本
         </button>
       )}
       {!item ? (
-        <p>重大操作前后会保留版本。手动写作时也可以随时保存完整版本。</p>
+        <p>重大操作前后会自动保留草稿版本，手动写作时也可以随时保存。</p>
       ) : (
         <>
-          <select aria-label="选择章节版本" value={idx} onChange={(e) => select(+e.target.value)}>
+          <select aria-label="选择草稿版本" value={idx} onChange={(e) => select(+e.target.value)}>
             {all.map((v, i) => (
               <option key={i} value={i}>
                 {v.no} · {date(v.stamp)} · {v.label}
@@ -776,8 +765,7 @@ export function VersionPanel({ archive = null }: any) {
           </select>
           <small>
             {count(item.body)} 字 · {item.notes?.length || 0} 条意见 · {item.changes?.length || 0} 项变化　
-            {job &&
-              [job.provider, job.model || job.requested, job.effort || job.requestedEffort].join(' · ')}
+            {job && [job.provider, job.model || job.requested, job.effort || job.requestedEffort].join(' · ')}
           </small>
           {!v.legacy && (
             <details>
@@ -786,7 +774,11 @@ export function VersionPanel({ archive = null }: any) {
               <p>情节摘要 · {item.summary}</p>
               <p>下章思路 · {item.next}</p>
               <p>{item.report}</p>
-              {item.authorNotes?.map(x=><p key={x.id}>作者 · {x.quote} {x.message}</p>)}
+              {item.authorNotes?.map((x) => (
+                <p key={x.id}>
+                  作者 · {x.quote} {x.message}
+                </p>
+              ))}
               {item.notes?.map((x, i) => (
                 <p key={i}>{x.message}</p>
               ))}
@@ -816,9 +808,7 @@ export function VersionPanel({ archive = null }: any) {
             </button>
           )}
           <small>
-            {archive
-              ? '已定稿版本只读。'
-              : '恢复前自动保留当前版本，历史请求和用量不回退。旧版仅恢复正文。'}
+            {archive ? '已定稿版本只读。' : '恢复前自动保留当前版本，历史请求和用量不回退。旧版仅恢复正文。'}
           </small>
         </>
       )}

@@ -1,5 +1,6 @@
 import {
   tickets,
+  outstanding,
   ledgerScan,
   prepareNext,
   pendingAuthor,
@@ -27,6 +28,11 @@ export const S: any = {
   config: {},
   detected: {},
   theme: localStorage.theme || 'light',
+  fontSize: Number(localStorage.font) || 18,
+  lineHeight: Number(localStorage.spacing) || 2,
+  wide: localStorage.wide === 'y',
+  settingsTab: 'ai',
+  settingsDirty: false,
   group: '大纲',
   reading: null,
   modal: null,
@@ -59,6 +65,33 @@ export const set = (p: any = {}) => {
   Object.assign(S, p)
   listener()
 }
+export function setTypography(p: { fontSize?: number; lineHeight?: number; wide?: boolean }) {
+  if (p.fontSize != null) {
+    const v = Math.min(30, Math.max(14, Math.round(p.fontSize)))
+    localStorage.font = String(v)
+    S.fontSize = v
+  }
+  if (p.lineHeight != null) {
+    localStorage.spacing = String(p.lineHeight)
+    S.lineHeight = p.lineHeight
+  }
+  if (p.wide != null) {
+    localStorage.wide = p.wide ? 'y' : 'n'
+    S.wide = p.wide
+  }
+  set()
+}
+export function setSettingsDirty(dirty: boolean) {
+  if (S.settingsDirty !== dirty) set({ settingsDirty: dirty })
+}
+export function confirmLeaveSettings() {
+  if (S.page !== 'settings' || !S.settingsDirty) return true
+  if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+    if (!window.confirm('AI 或同步连接有未保存的更改，确定放弃并离开吗？')) return false
+  }
+  S.settingsDirty = false
+  return true
+}
 export const call = (op, args = {}) => run(op, { ...args, id: S.b.id })
 export function toast(msg) {
   clearTimeout(toastTimer)
@@ -89,7 +122,7 @@ function invalidate(d) {
 export function saveAuthor() {
   const d = S.b.draft,
     input = d.authorInput
-  if (S.busy || S.lock || !input?.text?.trim()) return
+  if ((S.busy && S.live?.kind !== 'review') || S.lock || !input?.text?.trim()) return
   const note = {
     id: input.id || uid(),
     source: '作者',
@@ -141,7 +174,25 @@ function parseSupplement(text, key) {
       }
     })
     .filter(Boolean)
-  patchDraft({ versions: versionList(d, '台账补查前'), supplement: { key, rows }, editBatch: null }, false)
+  patchDraft({ versions: versionList(d, '总览补查前'), supplement: { key, rows }, editBatch: null }, false)
+}
+function supplementChange(x) {
+  const b = S.b,
+    d = b.draft
+  const prior = d.changes.find((r) => factName(r) === factName(x)),
+    old = b.cards.find((r) => factName(r) === factName(x))
+  return {
+    ...(prior || old),
+    id: prior?.id || old?.id || uid(),
+    title: prior?.title || old?.title || x.title,
+    group: x.group,
+    text: x.text,
+    quote: x.quote,
+    status: prior?.status || old?.status || '',
+    decision: '待核对',
+    suggested: true,
+    manual: false,
+  }
 }
 export function decideSupplement(id, include) {
   if (S.busy || S.lock) return
@@ -161,19 +212,7 @@ export function decideSupplement(id, include) {
   if (include) {
     if (!matchesEvidence(d, x)) return toast('正文已变化，请重新补查')
     const prior = d.changes.find((r) => factName(r) === factName(x)),
-      old = b.cards.find((r) => factName(r) === factName(x))
-    const change = {
-      ...(prior || old),
-      id: prior?.id || old?.id || uid(),
-      title: prior?.title || old?.title || x.title,
-      group: x.group,
-      text: x.text,
-      quote: x.quote,
-      status: prior?.status || old?.status || '',
-      decision: '待核对',
-      suggested: true,
-      manual: false,
-    }
+      change = supplementChange(x)
     patch.versions = versionList(d, '补入资料前')
     patch.changes = prior ? d.changes.map((c) => (c === prior ? change : c)) : [...d.changes, change]
   }
@@ -186,6 +225,7 @@ export function statusOf(b, chapter = null) {
   const label =
     {
       ai: 'AI 已审',
+      manual: '人工核对',
       external: '已导入审稿报告',
       skipped: '已跳过 AI 审核',
       none: '未审稿',
@@ -194,13 +234,21 @@ export function statusOf(b, chapter = null) {
   return {
     state: chapter
       ? '已定稿'
-      : d?.auto || d?.pendingStep
+      : S.live && S.b === b
         ? '处理中'
-        : d?.stage === '待审核'
-          ? d.destination === 'review' && !d.report && d.audit !== 'skipped'
-            ? '待审核'
-            : '待确认'
-          : '草稿',
+        : d?.workflow18
+          ? d.proposal
+            ? '待选稿'
+            : interruptedStep(d)
+              ? '待恢复'
+              : { review: '审核中', revise: '修订中', final: '待定稿', write: '草稿' }[draftPage(d)]
+          : d?.auto || d?.pendingStep
+            ? '处理中'
+            : d?.stage === '待审核'
+              ? d.destination === 'review' && !d.report && d.audit !== 'skipped'
+                ? '待审核'
+                : '待确认'
+              : '草稿',
     audit: label,
     hint: chapter
       ? ''
@@ -211,26 +259,33 @@ export function statusOf(b, chapter = null) {
           : d?.pendingStep
             ? '任务待恢复'
             : d?.accepted?.length
-              ? '已采纳未执行'
+              ? d.accepted.length + ' 条待修订'
               : d?.stale
                 ? '待重新核对'
                 : '',
   }
 }
 export function finishBlock(d) {
+  if (
+    d.workflow18 &&
+    (d.destination !== 'final' || d.finalVersion !== (d.textVersion || 0) || d.proposal || interruptedStep(d))
+  )
+    return '请确认最新稿件并进入定稿'
   if (d.auto || d.pendingStep) return '请继续未完成的任务，或转为手动'
   if (d.accepted?.length) return '请执行已采纳意见，或清空选择'
   if (!d.title.trim() || !d.body.trim()) return '请补齐标题和正文'
   if (!d.summary.trim()) return '请填写本章情节摘要'
-  const issue =
-    qualityBlock(d) || (S.b?.draft === d && ledgerScan(S.b).findings.find((x) => x.stop)?.message)
+  const issue = qualityBlock(d) || (S.b?.draft === d && ledgerScan(S.b).findings.find((x) => x.stop)?.message)
   if (issue) return issue
-  if (d.stale || d.stage !== '待审核') return '请重新核对正文与总览'
+  if (d.stale || d.stage !== (d.workflow18 ? '待定稿' : '待审核')) return '请重新核对正文与总览'
   return ''
 }
 function invalidatedReferences(d) {
   return {
     ...invalidate(d),
+    proposal: null,
+    baseline: null,
+    finalVersion: null,
     reviewKey: null,
     changesKey: null,
     factsVersion: null,
@@ -251,9 +306,17 @@ export function edit(p) {
   if (S.live && !('draft' in p) && Object.keys(p).some((k) => k !== 'log'))
     return toast('本章任务进行中，停止后可修改资料')
   if (d && !('draft' in p) && ['cards', 'allow', 'pins', 'omit', 'limits', 'volume'].some((k) => k in p)) {
+    if (d.proposal) return toast('请先处理候选稿，再更新资料')
     if (
       d.body &&
-      (d.report || d.summary || d.changes.length || d.stage === '待审核' || d.auto || d.pendingStep)
+      (d.report ||
+        d.summary ||
+        d.changes.length ||
+        d.stage === '待审核' ||
+        d.workflow18 ||
+        d.proposal ||
+        d.auto ||
+        d.pendingStep)
     ) {
       p = {
         ...p,
@@ -264,8 +327,10 @@ export function edit(p) {
           textVersion: (d.textVersion || 0) + 1,
         },
       }
+      if (!S.busy && !S.lock) toast('总览或写作规则已更新，当前草稿审核与定稿状态已标记为需重新核对')
     }
   }
+  if ('draft' in p) S.batchUndo = null
   Object.assign(S.b, p)
   if (S.b.handoff && (p.cards || 'next' in p))
     S.b.handoff = prepareNext(S.b, { n: S.b.latest, body: S.b.handoff.tail, summary: S.b.handoff.summary })
@@ -278,6 +343,7 @@ export function patchDraft(p, manual = true) {
   const d = S.b.draft
   if (!d) return
   const bodyChange = manual && ['body', 'title', 'goal', 'outline'].some((k) => k in p && p[k] !== d[k])
+  if (bodyChange && d.proposal) return toast('请先处理候选稿')
   const batch = bodyChange
     ? '正文与规划'
     : manual && 'remark' in p
@@ -310,6 +376,28 @@ export function patchDraft(p, manual = true) {
       p.stage = '草稿'
     }
   }
+  if (bodyChange && d.workflow18) {
+    const revising = S.page === 'revise'
+    Object.assign(p, staleFacts(d), { proposal: null, localizedQuote: '' })
+    if (revising)
+      Object.assign(p, {
+        destination: 'revise',
+        stage: '修订中',
+        audit: d.report ? 'outdated' : 'manual',
+        revisionItems: workItems().filter((x) => x.source !== '作者'),
+        tickets: d.tickets,
+        ignored: d.ignored,
+        checks: d.checks || [],
+      })
+    else
+      Object.assign(p, {
+        destination: 'write',
+        stage: '草稿',
+        audit: d.report ? 'outdated' : 'none',
+        authorNotes: d.authorNotes || [],
+        authorInput: d.authorInput || null,
+      })
+  }
   if ('changes' in p) p.noChanges = false
   if (p.stale === false && p.factsVersion === undefined && !p.auto && !S.live)
     p.factsVersion = p.textVersion ?? d.textVersion ?? 0
@@ -336,6 +424,7 @@ export async function init() {
   bridge.closing(
     guard(async () => {
       if (S.lock) return toast('正在处理章节，请稍候')
+      if (!confirmLeaveSettings()) return
       generation++
       await run('cancel')
       await flush()
@@ -361,6 +450,7 @@ export async function init() {
 }
 export async function openBook(id) {
   if (S.busy || S.lock) return toast('请先结束当前任务')
+  if (!confirmLeaveSettings()) return
   await flush()
   const b = await run('open', { id })
   const { config, detected, version: configVersion } = await run('settings', { id })
@@ -370,6 +460,7 @@ export async function openBook(id) {
     config,
     detected,
     configVersion,
+    settingsDirty: false,
     completion: null,
     live: null,
     flow: null,
@@ -390,18 +481,36 @@ export async function openBook(id) {
   })
 }
 let readSeq = 0
-export async function go(page) {
+export async function go(page, opts: any = {}) {
   readSeq++
   if (S.lock) return
+  if (page !== S.page && !confirmLeaveSettings()) return
+  if (opts.settingsTab) S.settingsTab = opts.settingsTab
+  if (S.b?.draft?.proposal && ['write', 'review', 'revise'].includes(page) && page !== draftPage(S.b.draft))
+    return toast('请先处理当前候选稿，或点击首页继续选稿')
   if (page === 'shelf') {
     if (S.busy) return toast('请先结束当前任务')
     await flush()
-    set({ books: await run('list') })
+    set({ books: await run('list'), settingsDirty: false })
   }
-  if (page === 'review' && !S.b?.draft) return toast('请先撰写本章')
-  if (page === 'write' && !S.b?.draft) return resume(false)
-  if (page === 'final' && !S.b?.draft && S.b?.latest) return read(S.b.latest)
-  if (page === 'review' && !S.b.draft.body.trim() && !S.live) return toast('本章尚无正文，请先撰写')
+  const draft = S.b?.draft
+  if (page === 'chapters') {
+    if (S.live && page !== S.page) S.detached = true
+    if (!S.reading && S.b?.latest) return read(S.b.latest)
+    set({
+      page: 'chapters',
+      modal: null,
+      focus: false,
+      inspect: false,
+    })
+    return
+  }
+  if (page === 'review' && !draft) return toast('请先撰写本章')
+  if (page === 'revise' && !draft) return toast('请先撰写本章')
+  if (page === 'write' && !draft) return resume(false)
+  if (page === 'final' && !draft && S.b?.latest) return read(S.b.latest)
+  if ((page === 'review' || page === 'revise') && !draft.body.trim() && !S.live)
+    return toast('本章尚无正文，请先撰写')
   if (S.live && page !== S.page) S.detached = true
   set({
     page,
@@ -412,13 +521,14 @@ export async function go(page) {
   })
 }
 export async function read(n) {
+  if (S.page === 'settings' && !confirmLeaveSettings()) return
   if (S.live) S.detached = true
   const book = S.b,
     seq = ++readSeq
   const reading = await call('chapter', { n })
   if (book !== S.b || seq !== readSeq) return
   if (!reading) return toast('尚无对应定稿')
-  set({ reading, page: 'final', modal: null, focus: false, inspect: false })
+  set({ reading, page: 'chapters', modal: null, focus: false, inspect: false })
 }
 export async function verify() {
   await flush()
@@ -426,17 +536,273 @@ export async function verify() {
   set({ b: fresh })
   return fresh
 }
+// Chapter transitions are explicit. Navigation can inspect a stage without buying a request.
+export function interruptedStep(d) {
+  const last = d?.runs?.at(-1)
+  return d?.pendingStep || d?.auto?.at || (last && last.state !== 'done' && !last.dismissed ? last.kind : '')
+}
+function stepPage(kind) {
+  return ['changes', 'ledger'].includes(kind)
+    ? 'final'
+    : kind === 'review'
+      ? 'review'
+      : ['selection', 'revise'].includes(kind)
+        ? 'revise'
+        : 'write'
+}
 export function draftPage(d) {
-  if (!d?.body?.trim()) return 'write'
-  if (
-    d.pendingStep ||
-    d.auto?.at ||
-    d.accepted?.length ||
-    (d.destination !== 'final' && (d.authorInput?.text?.trim() || pendingAuthor(d).length))
-  )
-    return 'review'
+  if (!d) return 'write'
+  const action = interruptedStep(d)
+  if (action) return stepPage(action)
+  if (d.proposal) return d.proposal.kind === 'write' ? 'write' : 'revise'
+  if (d.destination === 'revise' && !d.authorInput?.text?.trim()) return 'revise'
+  if (d.accepted?.length || pendingAuthor(d).length || d.authorInput?.text?.trim()) return 'review'
   if (d.destination === 'final') return 'final'
-  return d.stage === '待审核' ? 'review' : 'write'
+  if (d.destination === 'review' || d.stage === '待审核') return 'review'
+  return 'write'
+}
+export function workItems(b = S.b) {
+  const d = b.draft
+  const available = [...(d.revisionItems || []), ...reviewItems(b), ...tickets(d)]
+  const queue = (d.accepted || []).map((key) => {
+    const item = available.find((x) => x.key === key)
+    return item
+      ? { ...item, source: item.source || '历史审核' }
+      : { key, message: '旧版意见，请对照原稿确认', source: '历史' }
+  })
+  return [...pendingAuthor(d).map((x) => ({ ...x, source: '作者', key: 'author-' + x.id })), ...queue]
+}
+export function reviewBlock(d) {
+  if (d.proposal) return '请先选择保留原稿或采用新稿'
+  if (interruptedStep(d)) return '请继续中断的步骤或转为手动'
+  if (d.authorInput?.text?.trim()) return '请保存或取消正在编辑的批注'
+  if (pendingAuthor(d).length || d.accepted?.length) return '请在修订页处理待改意见'
+  if (outstanding(d).length) return '请处理严重意见或明确忽略'
+  return ''
+}
+export function enterRevision() {
+  const d = S.b.draft
+  if (S.busy || S.lock || !d?.body.trim()) return
+  if (d.proposal || interruptedStep(d) || d.authorInput?.text?.trim()) return toast(reviewBlock(d))
+  const items = workItems()
+  patchDraft(
+    {
+      workflow18: true,
+      destination: 'revise',
+      stage: '修订中',
+      revisionItems: items.filter((x) => x.source !== '作者'),
+      baseline: d.baseline || { body: d.body, title: d.title },
+      editBatch: null,
+    },
+    false,
+  )
+  return go('revise')
+}
+export function settleItem(item, keep = false) {
+  const d = S.b.draft
+  if (S.busy || S.lock || d.proposal) return
+  patchDraft(resolutionPatch(d, [item], keep), false)
+}
+export function enterReview() {
+  const d = S.b.draft
+  if (S.busy || S.lock || !d?.body.trim()) return
+  if (d.proposal || interruptedStep(d)) return toast(reviewBlock(d))
+  if (d.accepted?.length) return toast('请先在修订页处理已采纳意见')
+  const ready = !!d.report && !expiredReview(d)
+  patchDraft({ workflow18: true, destination: 'review', stage: '待审核', editBatch: null }, false)
+  set({ page: 'review', reading: null, focus: false, inspect: false, notice: '', modal: null })
+  if (online('review') && !ready) return reviewOnly()
+  return flush()
+}
+export function enterFinal() {
+  const d = S.b.draft
+  if (S.busy || S.lock || !d?.body.trim() || !['revise', 'review'].includes(S.page)) return
+  const block = reviewBlock(d)
+  if (block) return toast(block)
+  const ready = d.factsVersion === (d.textVersion || 0) && d.summary?.trim() && !d.stale
+  patchDraft(
+    {
+      workflow18: true,
+      destination: 'final',
+      stage: '待定稿',
+      editBatch: null,
+      finalVersion: d.textVersion || 0,
+      stale: !!d.stale && !!(d.changes.length || d.summary),
+      ...(d.audit === 'none' || !d.audit ? { audit: 'manual' } : {}),
+    },
+    false,
+  )
+  set({ page: 'final', reading: null, focus: false, inspect: false, notice: '', modal: null })
+  if (!ready && online('plan') && !d.summary?.trim() && !d.changes.length && !d.noChanges)
+    return task('changes')
+  return flush()
+}
+export async function startWriting() {
+  if (S.busy || S.lock) return
+  const d = S.b.draft
+  if (!online('write')) return toast('请配置撰写 AI，或直接手写')
+  if (d.proposal || interruptedStep(d)) return toast(reviewBlock(d))
+  if (d.body.trim()) return propose('write')
+  const token = ++generation
+  try {
+    if (!d.goal.trim() && d.outline?.scenes) patchDraft({ goal: d.outline.aim || d.outline.scenes }, false)
+    if (!S.b.draft.goal.trim() && online('plan') && S.b.strategy !== 'save')
+      await step('goal', token, '为即将撰写的一章拟一份具体、简短的分场景章纲，承接前文。')
+    if (token === generation) await step('write', token, S.b.draft.remark)
+  } finally {
+    endFlow()
+  }
+}
+export async function propose(kind = 'revise', keys: string[] = [], selection?: any) {
+  const d = S.b.draft
+  if (S.busy || S.lock || !d.body.trim() || d.proposal) return
+  if (kind !== 'write' && S.page !== 'revise') return toast('请在修订页改稿')
+  if (!online('write')) return toast('请配置撰写 AI，或手动修改')
+  const fixes = kind === 'write' ? [] : workItems().filter((x) => keys.includes(x.key))
+  if (fixes.length !== keys.length) return toast('意见已变化，请重新选择')
+  if (fixes.some((x) => x.quote && !d.body.includes(x.quote)))
+    return toast('引文已变动，请重新关联原文或手动核对')
+  if (selection && d.body.slice(selection.start, selection.end) !== selection.text)
+    return toast('选文已变化，请重新选择')
+  if (kind === 'selection' && !selection) return toast('请先在正文中选择需要改写的文字')
+  if (kind !== 'write' && !fixes.length && !d.revisionRemark?.trim()) return toast('请勾选意见或填写修订要求')
+  const remark =
+    kind === 'write'
+      ? ['请依据创作目标重新撰写本章，另写一版完整正文。', d.remark].join('\n')
+      : [
+          selection ? '只返回替换选文，保持前后衔接。' : '只按所选意见修改，保留无关段落。',
+          '作者意见优先。',
+          d.revisionRemark,
+          JSON.stringify(fixes.map(({ source, quote, message }) => ({ source, quote, message }))),
+        ]
+          .filter(Boolean)
+          .join('\n')
+  try {
+    await step(kind, ++generation, remark, selection, undefined, 'proposal', {
+      fixes,
+      remark,
+      label: kind === 'write' ? '重新撰写' : names[kind],
+    })
+    set({ inspect: false, side: '任务' })
+  } finally {
+    endFlow()
+  }
+}
+function stageProposal(d, kind, text, selection, fixes) {
+  const parsed = readBody(text, selection)
+  if (!parsed) throw Error('未产生变化，已保留原稿及意见')
+  patchDraft({ proposal: { ...parsed, kind, fixes, selection, version: d.textVersion || 0 } }, false)
+}
+export function chooseProposal(accept) {
+  const d = S.b.draft,
+    p = d.proposal
+  if (!p || S.busy || S.lock) return
+  if (!accept) {
+    patchDraft({ proposal: null }, false)
+    return flush()
+  }
+  if (p.version !== (d.textVersion || 0)) return toast('正文已变化，请重新生成')
+  const rewriting = p.kind === 'write'
+  const fixes = p.fixes || []
+  patchDraft(
+    {
+      ...(rewriting ? cleanFacts() : staleFacts(d)),
+      proposal: null,
+      body: p.body,
+      title: p.title,
+      workflow18: true,
+      history: snapshot(d),
+      versions: versionList({ ...d, proposal: null }, rewriting ? '重新撰写前' : '采用修订前'),
+      editBatch: null,
+      textVersion: (d.textVersion || 0) + 1,
+      localizedQuote: p.selection?.text || '',
+      ...(rewriting
+        ? freshReview(d)
+        : {
+            destination: 'revise',
+            stage: '修订中',
+            audit: d.report ? 'outdated' : 'manual',
+            checks: fixes.map((x) => x.message),
+            checkKeys: fixes.map((x) => x.key),
+            revisedKeys: fixes.map((x) => x.key),
+          }),
+    },
+    false,
+  )
+  set({ side: '任务', inspect: false })
+  return flush()
+}
+function staleFacts(d) {
+  const hasFacts = !!(d.summary?.trim() || d.changes?.length || d.next?.trim())
+  return {
+    summary: d.summary || '',
+    next: d.next || '',
+    changes: (d.changes || []).map((c) => ({ ...c, suggested: true, decision: '待核对' })),
+    noChanges: false,
+    changesKey: null,
+    factsVersion: null,
+    finalVersion: null,
+    supplement: null,
+    reviewKey: null,
+    stale: hasFacts,
+    auto: null,
+    pendingStep: '',
+    stopReason: '',
+  }
+}
+function cleanFacts() {
+  return {
+    summary: '',
+    next: '',
+    changes: [],
+    noChanges: false,
+    changesKey: null,
+    factsVersion: null,
+    finalVersion: null,
+    supplement: null,
+    reviewKey: null,
+    stale: false,
+    auto: null,
+    pendingStep: '',
+    stopReason: '',
+  }
+}
+function freshReview(d) {
+  return {
+    destination: 'write',
+    stage: '草稿',
+    notes: [],
+    tickets: [],
+    report: '',
+    accepted: [],
+    ignored: [],
+    audit: 'none',
+    revisionItems: [],
+    revisedKeys: [],
+    omittedFixes: [],
+    baseline: null,
+    checks: [],
+    checkKeys: [],
+    revisionLog: [],
+    authorNotes: [],
+    authorInput: null,
+    revisionRemark: '',
+  }
+}
+export function relinkItem(item, quote) {
+  const d = S.b.draft
+  if (!quote || !d.body.includes(quote) || S.busy || d.proposal) return toast('请在正文中选择新的引文')
+  if (item.source === '作者')
+    patchDraft({ authorNotes: d.authorNotes.map((x) => (x.id === item.id ? { ...x, quote } : x)) }, false)
+  else
+    patchDraft(
+      {
+        revisionItems: workItems()
+          .filter((x) => x.source !== '作者')
+          .map((x) => (x.key === item.key ? { ...x, quote } : x)),
+      },
+      false,
+    )
 }
 export async function resume(auto = true) {
   if (S.lock || S.busy) return
@@ -464,7 +830,7 @@ export async function resume(auto = true) {
   edit({ draft: newDraft(b) })
   set({ page: 'write', reading: null, side: '任务', modal: null, focus: false })
   await flush()
-  if (auto && S.config.write?.type && S.config.write.type !== 'off') await pipeline()
+  if (auto && online('write')) await startWriting()
   else toast(auto ? '已核验上章。可开始手写或连接撰写 AI。' : '已就绪，可直接写作')
 }
 export async function finish(next) {
@@ -617,7 +983,7 @@ function snapshot(d) {
   if (!d.body) return d.history
   return [{ body: d.body, title: d.title, stamp: Date.now() }, ...d.history].slice(0, 15)
 }
-export function applyBody(text, selection?) {
+function readBody(text, selection?) {
   const d = S.b.draft
   let body = text.trim().replace(/^[\x60]{3}[^\n]*\n|\n[\x60]{3}$/g, '')
   const m = body.match(/^#*\s*第\s*\d+\s*章[\s：:、.-]*([^\n]*)\n+/)
@@ -641,6 +1007,13 @@ export function applyBody(text, selection?) {
   if (!body.trim() || (!selection && /^\s*#*\s*第\s*\d+\s*章/m.test(body)))
     throw Error('正文为空或出现多章，已保留原稿')
   if (body === d.body && title === d.title) return false
+  return { title, body }
+}
+export function applyBody(text, selection?) {
+  const d = S.b.draft,
+    parsed = readBody(text, selection)
+  if (!parsed) return false
+  const { body, title } = parsed
   const outdated = !!(d.summary || d.changes.length || d.next || d.noChanges)
   patchDraft(
     {
@@ -770,7 +1143,9 @@ export function parseResult(kind, text, selection?, source = 'external') {
       },
       false,
     )
-  } else applyBody(text, selection)
+  } else if (kind === 'write' && source === 'external' && S.b.draft.body.trim())
+    stageProposal(S.b.draft, kind, text, selection, [])
+  else applyBody(text, selection)
 }
 const names = {
   goal: '准备本章目标',
@@ -781,7 +1156,7 @@ const names = {
   revise: '修订正文',
   review: '独立审稿',
   changes: '提取总览变化',
-  ledger: '台账补查',
+  ledger: '总览补查',
 }
 export const roleOf = (k) =>
   k === 'review'
@@ -801,7 +1176,7 @@ export function showTask() {
   if (!flow || !S.b?.draft || flow.book !== S.b.id || flow.n !== S.b.draft.n) return
   const review = flow.reviewPage
   set({
-    page: flow.finalPage ? 'final' : review ? 'review' : 'write',
+    page: flow.stepPage || (flow.finalPage ? 'final' : review ? 'review' : 'write'),
     focus: false,
     reading: null,
     modal: null,
@@ -852,7 +1227,7 @@ function beginStep(kind, token, remark, selection, mode) {
   const group = same ? S.flow.group : resuming && prev?.group ? prev.group : uid()
   const role = roleOf(kind),
     config = S.config[role] || {}
-  const flow = same
+  const flow: any = same
     ? S.flow
     : { generation: token, group, start, n: d.n, book: S.b.id, reviewPage: S.page === 'review' }
   const recheck = kind === 'review' && !!(d.pendingStep || d.auto?.round || d.checks?.length)
@@ -883,7 +1258,7 @@ function beginStep(kind, token, remark, selection, mode) {
     remark: ['goal', 'review', 'changes'].includes(kind) ? '' : d.remark,
     selection: selection?.text,
     selectionStart: selection?.start,
-    skipReview: !['single', 'force'].includes(mode) && !online('review'),
+    skipReview: !['single', 'force', 'proposal'].includes(mode) && !online('review'),
     requested: config.model || '工具默认',
     requestedEffort: config.effort || '默认',
     provider: config.type,
@@ -900,6 +1275,7 @@ function beginStep(kind, token, remark, selection, mode) {
       : [],
   }
   const entering = kind === 'review' || (kind === 'changes' && mode !== 'single' && !online('review'))
+  if (['single', 'force', 'proposal'].includes(mode)) flow.stepPage = stepPage(kind)
   if (entering) flow.reviewPage = true
   if (kind === 'changes' && (S.page === 'final' || (mode === 'auto' && !online('review'))))
     flow.finalPage = true
@@ -975,6 +1351,16 @@ function completedDetails(job, before, text) {
   if (job.kind === 'ledger') return { summary: '补查建议 ' + d.supplement.rows.length + ' 项' }
   if (job.kind === 'outline') return { summary: planText(d.outline) }
   if (job.kind === 'goal') return { goal: d.goal }
+  if (job.mode === 'proposal')
+    return {
+      words: count(d.proposal.body),
+      previousWords: count(before.body),
+      old: before.body,
+      now: d.proposal.body,
+      oldTitle: before.title,
+      newTitle: d.proposal.title,
+      version: d.textVersion || 0,
+    }
   return {
     words: count(d.body),
     previousWords: count(before.body),
@@ -984,18 +1370,24 @@ function completedDetails(job, before, text) {
 }
 function endFlow() {
   if (!S.live) return set({ busy: '' })
+  const failed = !!S.live.failed
   const notice =
     S.detached || S.modal || S.reading || (!S.follow && S.flow?.reviewPage && S.page === 'write')
-      ? S.live.failed
+      ? failed
         ? '任务中断'
         : '本轮已完成'
       : ''
-  set({ busy: '', live: null, notice })
+  set({
+    busy: '',
+    live: null,
+    notice,
+    ...(failed ? {} : { inspect: false }),
+  })
 }
 function failureSummary(e) {
   const m = String(e?.message || e)
   if (m.includes('请求预算')) return '本章请求预算已用完，请在撰写页的规划中调整'
-  if (/模型不符|其他模型|其他思考等级|未报告|型号|回执|档位/.test(m)) return '模型或推理档位核验未通过'
+  if (/模型不符|其他模型|其他思考等级|未报告|型号|回执|档位/.test(m)) return '模型或思考等级核验未通过'
   if (/超时|timeout/i.test(m)) return '等待模型超时'
   if (/中断|断开|网络|fetch failed|连接失败/.test(m)) return '连接中断'
   if (/格式|正文|选段|章节|章号|标题|稿件|总览|截断|流式|资料/.test(m)) return '结果未通过校验，原稿已保留'
@@ -1010,7 +1402,15 @@ async function step(kind, token, remark = '', selection?, after?, mode = 'single
   let before = S.b.draft
   const book = S.b,
     reference = book.cards
-  const current = () => before === book.draft && book === S.b && reference === book.cards
+  const current = () =>
+    book === S.b &&
+    reference === book.cards &&
+    (before === book.draft ||
+      (kind === 'review' &&
+        book.draft &&
+        Object.keys({ ...before, ...book.draft }).every(
+          (k) => ['authorInput', 'authorNotes'].includes(k) || before[k] === book.draft[k],
+        )))
   try {
     await flush()
     const prompt = await makePrompt(
@@ -1021,8 +1421,7 @@ async function step(kind, token, remark = '', selection?, after?, mode = 'single
     )
     if (token !== generation) throw Error('已停止')
     if (!current()) throw Error('准备期间稿件或资料变动，未发送请求。')
-    const cacheKey =
-      job && ['review', 'changes', 'ledger'].includes(kind) ? await jobKey(job, prompt) : null
+    const cacheKey = job && ['review', 'changes', 'ledger'].includes(kind) ? await jobKey(job, prompt) : null
     if (token !== generation || !current()) throw Error('任务中止或稿件已变化')
     const reuse =
       cacheKey &&
@@ -1110,14 +1509,19 @@ async function step(kind, token, remark = '', selection?, after?, mode = 'single
     } else if (kind === 'goal') {
       if (!text.trim()) throw Error('未返回章纲')
       patchDraft({ goal: text }, false)
-    } else result = parseResult(kind, text, selection, 'ai')
+    } else if (mode === 'proposal') stageProposal(before, kind, text, selection, job.fixes)
+    else result = parseResult(kind, text, selection, 'ai')
     const details = job ? completedDetails(job, before, text) : null
     if (kind === 'review')
       patchDraft(
         { reviewKey: cacheKey, tickets: updatedTickets(before, book.draft.notes, details.checks) },
         false,
       )
-    if (kind === 'changes') patchDraft({ changesKey: cacheKey }, false)
+    if (kind === 'changes')
+      patchDraft(
+        { changesKey: cacheKey, ...(before.workflow18 ? { stale: false, noChanges: false } : {}) },
+        false,
+      )
     if (after) after(result, before)
     if (job) {
       job.phase = '正在保存'
@@ -1143,6 +1547,16 @@ async function step(kind, token, remark = '', selection?, after?, mode = 'single
 }
 export async function task(kind, remark = '', selection?, force = false) {
   if (S.busy || S.lock) return
+  if (
+    S.b.draft?.workflow18 &&
+    (kind === 'changes' || kind === 'ledger') &&
+    (S.page !== 'final' ||
+      S.reading ||
+      S.b.draft.destination !== 'final' ||
+      S.b.draft.finalVersion !== (S.b.draft.textVersion || 0))
+  )
+    return toast('请先从审核或修订进入定稿')
+  if (S.b.draft?.proposal && kind !== 'plan') return toast('请先选择稿件')
   try {
     await step(kind, ++generation, remark, selection, undefined, force ? 'force' : 'single')
     toast((S.live?.reused ? '已复用 · 未新增请求 · ' : '已完成 · ') + names[kind])
@@ -1153,28 +1567,74 @@ export async function task(kind, remark = '', selection?, force = false) {
 function dismissedRuns(d) {
   return (d.runs || []).map((r, i) => (i === d.runs.length - 1 ? { ...r, dismissed: true } : r))
 }
+function enterLegacyFinal() {
+  const d = S.b.draft
+  if (reviewBlock(d)) {
+    set({ page: 'review' })
+    return toast(reviewBlock(d))
+  }
+  patchDraft(
+    { destination: 'final', stage: '待定稿', workflow18: true, finalVersion: d.textVersion || 0 },
+    false,
+  )
+  return task('changes')
+}
 export function manualMode() {
   const d = S.b.draft
   if (!d || S.busy) return
-  patchDraft({ auto: null, pendingStep: '', stale: !!d.body, runs: dismissedRuns(d) }, false)
+  const dest = draftPage(d)
+  patchDraft(
+    {
+      auto: null,
+      pendingStep: '',
+      destination: dest,
+      runs: dismissedRuns(d),
+      ...(dest === 'final' && !reviewBlock({ ...d, auto: null, pendingStep: '', runs: [] })
+        ? { stage: '待定稿', workflow18: true, finalVersion: d.textVersion || 0 }
+        : {}),
+    },
+    false,
+  )
   set({ notice: '' })
 }
 export function retryStep() {
   const d = S.b.draft,
     last = d.runs?.at(-1)
-  if (d.auto || d.pendingStep || last?.mode === 'auto') return pipeline()
+  const kind = interruptedStep(d)
+  if (!kind || S.busy || S.lock) return
+  const dest = stepPage(kind)
+  if (S.page !== dest) {
+    set({ page: dest, reading: null, inspect: true })
+    return toast('请在对应页面确认重试')
+  }
+  if (last?.mode === 'proposal' && last.kind === kind) {
+    const start = last.selectionStart,
+      text = last.selection
+    return propose(
+      kind,
+      (last.fixes || []).map((x) => x.key),
+      text ? { text, start, end: start + text.length } : undefined,
+    )
+  }
+  if (d.auto || d.pendingStep || last?.mode === 'chosen' || last?.mode === 'auto') {
+    patchDraft(
+      { auto: null, pendingStep: '', runs: dismissedRuns(d), destination: dest, workflow18: true },
+      false,
+    )
+    if (dest === 'final') return enterLegacyFinal()
+    if (dest === 'review') return reviewOnly()
+    if (dest === 'revise') {
+      enterRevision()
+      return toast('请核对修订范围后再生成')
+    }
+    return startWriting()
+  }
   if (!last) return
+  if (last.kind === 'goal') return task('goal', '为本章拟一份简短的章纲，承接前文。')
+  if (last.kind === 'revise' || last.kind === 'selection') return toast('请转为手动并重新选择修订范围')
   if (last.kind === 'ledger') return task('ledger', '', undefined, last.mode === 'force')
   if (last.kind === 'outline') return planChapter()
-  if (last.mode === 'chosen') return reviseChosen(last.kind === 'selection', last.authorMode)
   if (last.kind === 'review') return reviewOnly(last.mode === 'force')
-  if (last.kind === 'selection') {
-    const text = last.selection,
-      start = last.selectionStart
-    if (!text || !Number.isInteger(start) || d.body.slice(start, start + text.length) !== text)
-      return toast('请重新选择需要改写的段落')
-    return task('selection', d.remark, { start, end: start + text.length, text })
-  }
   return task(last.kind, last.kind === 'changes' ? '' : d.remark, undefined, last.mode === 'force')
 }
 export async function stop() {
@@ -1204,7 +1664,7 @@ export function reviewItems(b) {
     .filter(
       (x, i, all) =>
         !d.ignored?.includes(x.key) &&
-        !d.tickets?.some((t) => t.key === x.key && t.status === '手动解决') &&
+        !d.tickets?.some((t) => t.key === x.key && ['已解决', '手动解决'].includes(t.status)) &&
         all.findIndex((y) => y.key === x.key) === i,
     )
 }
@@ -1214,7 +1674,9 @@ export function uniquePassage(d, issue) {
   const start = d.body.indexOf(text)
   return start >= 0 && d.body.lastIndexOf(text) === start ? { text, start, end: start + text.length } : null
 }
+// Compatibility entry points for pre-1.8 workflow fixtures. No desktop action starts a chained run.
 export async function reviseChosen(localOnly = false, authorMode = 'ai') {
+  if (S.b.draft?.workflow18) return enterRevision()
   if (S.busy || S.lock) return
   const token = ++generation
   const d = S.b.draft
@@ -1292,10 +1754,7 @@ export async function reviseChosen(localOnly = false, authorMode = 'ai') {
       if (token !== generation) return
     }
     const complete = () =>
-      patchDraft(
-        { pendingStep: '', stage: '待审核', stale: online('plan') ? false : S.b.draft.stale },
-        false,
-      )
+      patchDraft({ pendingStep: '', stage: '待审核', stale: online('plan') ? false : S.b.draft.stale }, false)
     if (online('plan')) await step('changes', token, '', undefined, complete, 'chosen')
     else complete()
     if (token !== generation) return
@@ -1343,6 +1802,7 @@ export function maxCalls() {
   return cnt
 }
 export async function pipeline() {
+  if (S.b.draft?.workflow18) return toast('请按当前页面的步骤继续')
   if (S.busy || S.lock) return
   if (S.b.draft.pendingStep || S.b.draft.accepted?.length) return reviseChosen()
   const token = ++generation
@@ -1473,13 +1933,14 @@ export async function pipeline() {
 }
 export async function reviewOnly(force = false) {
   const d = S.b.draft
-  if (S.busy || S.lock) return
+  if (S.busy || S.lock || d?.proposal) return
   if (!d?.body.trim()) return toast('正文还是空白')
   if (d.auto || d.pendingStep || d.accepted?.length) return toast('请先处理未完成的修订任务')
-  if (!online('review')) return toast('请先连接审核模型，也可以直接定稿')
+  if (!online('review')) return toast('请连接审核模型，或由作者人工审核')
   await task('review', JSON.stringify(localReview(S.b)), undefined, force === true)
 }
 export function submit(direct = false) {
+  if (S.b.draft?.workflow18) return direct ? enterFinal() : enterReview()
   const d = S.b.draft
   if (S.busy || S.lock) return
   if (!d.body.trim()) return toast('正文还是空白')
@@ -1521,7 +1982,7 @@ export async function saveConfig(config) {
   const id = S.b.id
   const data = await call('configure', { config, version: S.configVersion })
   if (S.b?.id !== id) throw Error('作品已切换，请检查连接设置')
-  set({ config: data.config, configVersion: data.version })
+  set({ config: data.config, configVersion: data.version, settingsDirty: false })
   toast('已保存本书连接设置')
   return data.config
 }
@@ -1605,11 +2066,11 @@ export async function restoreVersion(v) {
   await flush()
   toast(mismatch ? '已恢复，参考资料变动，请重新核对' : '本章完整版本已恢复')
 }
-export function setDecision(key, status) {
-  const d = S.b.draft
-  if (S.busy || S.lock || d.auto || d.pendingStep) return
+// One immutable draft update per action, including the same history as individual decisions.
+function decisionPatch(d, keys, status) {
+  const selected = new Set(keys)
   const list = tickets({ ...d, accepted: [] }).map((x) =>
-    x.key === key
+    selected.has(x.key)
       ? {
           ...x,
           status,
@@ -1618,8 +2079,172 @@ export function setDecision(key, status) {
         }
       : x,
   )
-  const ignored = [...(d.ignored || []).filter((k) => k !== key), ...(status === '作者忽略' ? [key] : [])]
-  patchDraft({ tickets: list, ignored, accepted: (d.accepted || []).filter((k) => k !== key) }, false)
+  const without = (a) => (a || []).filter((k) => !selected.has(k))
+  return {
+    tickets: list,
+    ignored: [...without(d.ignored), ...(status === '作者忽略' ? keys : [])],
+    accepted: without(d.accepted),
+    omittedFixes: without(d.omittedFixes),
+    revisedKeys: without(d.revisedKeys),
+  }
+}
+export function setDecision(key, status) {
+  const d = S.b.draft
+  if (S.busy || S.lock || d.auto || d.pendingStep) return
+  patchDraft(decisionPatch(d, [key], status), false)
+}
+function resolutionPatch(d, rows, keep = false) {
+  const author = new Set(rows.filter((x) => x.source === '作者').map((x) => x.id))
+  const keys = rows.filter((x) => x.source !== '作者').map((x) => x.key)
+  const handled = new Set(rows.map((x) => x.key))
+  const result = keep ? '保留原文' : '已解决'
+  const stamp = Date.now()
+  const patch = decisionPatch(d, keys, keep ? '作者忽略' : '手动解决')
+  // Local checks do not have AI tickets. Remember confirmed results until the text changes.
+  for (const row of rows) {
+    if (!keep && row.source === '本地' && !patch.tickets.some((t) => t.key === row.key))
+      patch.tickets.push({ ...row, number: '本地', status: '手动解决', evidence: '作者确认已解决' })
+  }
+  return {
+    ...patch,
+    omittedFixes: (d.omittedFixes || []).filter((k) => !handled.has(k)),
+    revisedKeys: (d.revisedKeys || []).filter((k) => !handled.has(k)),
+    authorNotes: (d.authorNotes || []).map((x) => (author.has(x.id) ? { ...x, closed: result } : x)),
+    revisionLog: [...(d.revisionLog || []), ...rows.map((x) => ({ ...x, result, stamp }))],
+  }
+}
+export const batchActions = {
+  adopt: ['review', '全部加入修订'],
+  authors: ['review', '全部标记批注已解决'],
+  enqueue: ['review', '全部历史意见加入修订'],
+  tickets: ['review', '全部标记审核意见已解决'],
+  resolve: ['revise', '全部标记已解决'],
+  selected: ['revise', '标记所选已解决'],
+  supplement: ['final', '全部列入待核对'],
+  replace: ['final', '全部替换并重核'],
+  accept: ['final', '全部确认接受'],
+  doubtful: ['final', '接受全部存疑项'],
+} as const
+type Batch = keyof typeof batchActions
+export function batchRows(kind: Batch): any[] {
+  const b = S.b,
+    d = b?.draft
+  if (!d) return []
+  switch (kind) {
+    case 'authors':
+      return pendingAuthor(d)
+    case 'adopt':
+      return reviewItems(b).filter((x) => !d.accepted?.includes(x.key))
+    case 'enqueue':
+    case 'tickets':
+      return tickets(d).filter(
+        (x) =>
+          !['已解决', '手动解决', '作者忽略'].includes(x.status) &&
+          (kind === 'tickets' || !d.accepted?.includes(x.key)),
+      )
+    case 'resolve':
+      return workItems()
+    case 'selected':
+      return workItems().filter((x) => !d.omittedFixes?.includes(x.key))
+    case 'supplement':
+    case 'replace': {
+      const seen = new Set()
+      return (d.supplement?.rows || []).filter((x) => {
+        const key = factName(x)
+        if (x.decision || !matchesEvidence(d, x) || seen.has(key)) return false
+        seen.add(key)
+        const prior = d.changes.filter((c) => factName(c) === key)
+        if (kind === 'supplement')
+          return (
+            !prior.length && !b.cards.some((c) => factName(c) === key && d.changes.some((y) => y.id === c.id))
+          )
+        return prior.length === 1 && prior[0].suggested && !prior[0].manual && prior[0].decision === '待核对'
+      })
+    }
+    case 'accept':
+    case 'doubtful':
+      return d.changes.filter((x) => needsDecision(d, x) && (x.decision === '存疑') === (kind === 'doubtful'))
+  }
+}
+export function batchLocked(kind: Batch) {
+  const d = S.b?.draft
+  return !!(
+    !d ||
+    S.reading ||
+    S.page !== batchActions[kind][0] ||
+    S.busy ||
+    S.live ||
+    S.lock ||
+    d.proposal ||
+    interruptedStep(d) ||
+    d.authorInput?.id ||
+    d.authorInput?.text?.trim() ||
+    (S.page === 'final' &&
+      (d.stale ||
+        d.accepted?.length ||
+        (d.factsVersion != null && d.factsVersion !== (d.textVersion || 0)) ||
+        (d.workflow18 && (d.destination !== 'final' || d.finalVersion !== (d.textVersion || 0)))))
+  )
+}
+function commitBatch(patch, label, count) {
+  const before = S.b.draft
+  patchDraft({ ...patch, versions: versionList(before, label + '前'), editBatch: null }, false)
+  set({ batchUndo: { before, after: S.b.draft, label, count, page: S.page } })
+}
+export function canUndoBatch() {
+  const u = S.batchUndo
+  return !!(u && u.after === S.b?.draft && S.page === u.page && !S.reading && !S.busy && !S.live && !S.lock)
+}
+export function undoBatch() {
+  if (!canUndoBatch()) return
+  const { before, after, label } = S.batchUndo
+  S.batchUndo = null
+  edit({ draft: { ...before, versions: versionList(after, '撤销' + label + '前'), editBatch: null } })
+}
+export function applyBatch(kind: Batch, expected = S.b?.draft) {
+  if (batchLocked(kind) || expected !== S.b.draft) return
+  const rows = batchRows(kind)
+  if (!rows.length) return
+  const d = S.b.draft,
+    ids = new Set(rows.map((x) => x.id)),
+    keys = rows.map((x) => x.key)
+  let patch
+  switch (kind) {
+    case 'adopt':
+    case 'enqueue':
+      patch = { accepted: [...new Set([...(d.accepted || []), ...keys])] }
+      break
+    case 'authors':
+      patch = { authorNotes: d.authorNotes.map((x) => (ids.has(x.id) ? { ...x, closed: '已解决' } : x)) }
+      break
+    case 'tickets':
+      patch = decisionPatch(d, keys, '手动解决')
+      break
+    case 'resolve':
+    case 'selected':
+      patch = resolutionPatch(d, rows)
+      break
+    case 'supplement':
+    case 'replace': {
+      const candidates = rows.map(supplementChange)
+      patch = {
+        supplement: {
+          ...d.supplement,
+          rows: d.supplement.rows.map((x) => (ids.has(x.id) ? { ...x, decision: '已列入待核对' } : x)),
+        },
+        changes:
+          kind === 'replace'
+            ? d.changes.map((c) => candidates.find((x) => x.id === c.id && factName(x) === factName(c)) || c)
+            : [...d.changes, ...candidates],
+      }
+      break
+    }
+    case 'accept':
+    case 'doubtful':
+      patch = { changes: d.changes.map((x) => (rows.includes(x) ? { ...x, decision: '接受' } : x)) }
+      break
+  }
+  commitBatch(patch, batchActions[kind][1], rows.length)
 }
 export function decideChanges(ids, decision) {
   if (S.live || S.lock) return
@@ -1627,6 +2252,7 @@ export function decideChanges(ids, decision) {
   patchDraft({ changes: d.changes.map((x) => (ids.includes(x.id) ? { ...x, decision } : x)) }, false)
 }
 export function acceptLowRisk() {
+  if (S.busy || S.live || S.lock || (S.b.draft.workflow18 && batchLocked('accept'))) return
   const b = S.b,
     d = b.draft
   const ids = d.changes
@@ -1642,12 +2268,23 @@ export function acceptLowRisk() {
     )
     .map((x) => x.id)
   if (!ids.length) return toast('无可批量接受的低风险变化')
-  decideChanges(ids, '接受')
+  commitBatch(
+    { changes: d.changes.map((x) => (ids.includes(x.id) ? { ...x, decision: '接受' } : x)) },
+    '接受有依据的低风险项',
+    ids.length,
+  )
 }
 export function revalidate() {
   const d = S.b.draft
+  const ver = d.textVersion || 0
   patchDraft(
-    { stale: false, factsVersion: d.textVersion || 0, stage: '待审核', destination: 'final' },
+    {
+      stale: false,
+      factsVersion: ver,
+      ...(d.workflow18 ? { finalVersion: ver } : {}),
+      stage: d.workflow18 ? '待定稿' : '待审核',
+      destination: 'final',
+    },
     false,
   )
 }

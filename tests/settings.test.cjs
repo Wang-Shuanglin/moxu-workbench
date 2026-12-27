@@ -17,6 +17,7 @@ test('设置页离线切换、刷新期间保存、重开和超时保留，不�
   const { e, model } = setup({ read: () => ({ ...start('测试作品'), pending: [], id: 'test' }) })
   const calls = []
   e.bridge.run = async (op, a) => {
+    if (op === 'location') return { dir, custom: false }
     calls.push(op)
     assert.equal(a.id, 'test')
     switch (op) {
@@ -62,32 +63,32 @@ test('设置页离线切换、刷新期间保存、重开和超时保留，不�
     },
   }
   const moduleExports = {}
+  const termsExports = {}
+  const termsJs = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/terms.ts'), 'utf8'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText
+  new Function('exports', termsJs)(termsExports)
   const dependencies = {
     './model': model,
     './engine': e,
+    './paper': { PaperShell: () => null, ChapterBadge: () => null },
+    './terms': termsExports,
     './progress': {},
+    './revision': {},
     './quality': {},
     './workflow17': {},
     './policy.mjs': require('../src/policy.mjs'),
     './style.css': {},
     react: hooks,
   }
-  let shortcut, saved
+  let shortcut
   const win = {
     addEventListener: (event, fn) => {
       if (event === 'keydown') shortcut = fn
     },
+    removeEventListener: () => {},
   }
-  const doc = {
-    getElementById: (id) =>
-      id === 'saveConnections'
-        ? {
-            click: () => {
-              saved = save()
-            },
-          }
-        : null,
-  }
+  const doc = {}
   new Function('exports', 'require', 'window', 'document', js)(
     moduleExports,
     (id) => dependencies[id] || require(id),
@@ -138,8 +139,7 @@ test('设置页离线切换、刷新期间保存、重开和超时保留，不�
   assert.deepEqual(calls, ['settings', 'usage', 'configure'])
   await open()
   assert.equal(selects()[2].value, 'medium')
-  const refresh = render().props.children.find((n) => n.props?.className === 'connections').props
-    .children[0]
+  const refresh = { props: all(render(), 'section')[0] }
   const findRefresh = (node) =>
     Array.isArray(node)
       ? node.map(findRefresh).find(Boolean)
@@ -153,8 +153,9 @@ test('设置页离线切换、刷新期间保存、重开和超时保留，不�
     choose(i * 3 + 1, id)
     choose(i * 3 + 2, 'high')
   }
+  render()
   shortcut({ ctrlKey: true, key: 's', preventDefault() {} })
-  await saved
+  await new Promise((r) => setTimeout(r, 20))
   assert.equal(store.load('test').review.effort, 'high')
   await waiting
   assert(all(render(), 'small').some((n) => JSON.stringify(n.children)?.includes('读取超时')))

@@ -43,17 +43,7 @@ test('相同全文修订不丢手填成果，有变化保留旧值并阻止直�
   e.parseResult('review', ok)
   const original = structuredClone(e.S.b.draft)
   await e.task('revise')
-  for (const k of [
-    'title',
-    'body',
-    'changes',
-    'summary',
-    'next',
-    'notes',
-    'report',
-    'stage',
-    'textVersion',
-  ])
+  for (const k of ['title', 'body', 'changes', 'summary', 'next', 'notes', 'report', 'stage', 'textVersion'])
     assert.deepEqual(s.read().draft[k], original[k])
   draft = updated
   await e.task('revise')
@@ -64,17 +54,7 @@ test('相同全文修订不丢手填成果，有变化保留旧值并阻止直�
   assert.throws(() => s.finish(1, s.meta().revision, false))
   const v = e.S.b.draft.versions.findLast((x) => x.content.body === body && x.content.report)
   await e.restoreVersion(v)
-  for (const k of [
-    'title',
-    'body',
-    'changes',
-    'summary',
-    'next',
-    'notes',
-    'report',
-    'stage',
-    'textVersion',
-  ])
+  for (const k of ['title', 'body', 'changes', 'summary', 'next', 'notes', 'report', 'stage', 'textVersion'])
     assert.deepEqual(s.read().draft[k], original[k])
   assert.equal(s.read().draft.runs.length, 2)
   assert(s.read().draft.versions.some((x) => x.content.body.includes('离开渡口')))
@@ -152,12 +132,16 @@ test('预算到达后不再发新请求，重开提高上限后从原位置继�
   const respond = (a) => (a.role === 'plan' ? facts : a.role === 'write' ? full : ok)
   const { e, s, calls } = init(t, respond)
   e.edit({ requestLimit: 1 })
-  await assert.rejects(e.resume(), /预算/)
+  await e.resume()
+  await assert.rejects(e.enterReview(), /预算/)
   assert.equal(calls.length, 1)
   assert.equal(s.read().draft.body, body)
   const r = setup(s, respond)
+  await r.e.resume()
   r.e.edit({ requestLimit: 3 })
   await r.e.retryStep()
+  assert.equal(r.calls.length, 1)
+  await r.e.enterFinal()
   assert.deepEqual(
     r.calls.map((x) => x.role),
     ['review', 'plan'],

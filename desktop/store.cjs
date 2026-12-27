@@ -288,7 +288,9 @@ class Shelf {
         ? this.db
             .prepare(cols + 'lookup MATCH ? ORDER BY rank LIMIT 60')
             .all('"' + q.replaceAll('"', '""') + '"')
-        : this.db.prepare(cols + 'instr(title,?)>0 OR instr(body,?)>0 LIMIT 60').all(q, q)
+        : this.db
+            .prepare(cols + 'instr(lower(title),lower(?))>0 OR instr(lower(body),lower(?))>0 LIMIT 60')
+            .all(q, q)
     return rows.map((r) => {
       const i = Math.max(0, r.body.toLowerCase().indexOf(q.toLowerCase()) - 40)
       return { key: r.key, title: r.title, excerpt: r.body.slice(i, i + 155) }
@@ -389,7 +391,7 @@ class Shelf {
       !d.body.trim() ||
       !d.title.trim() ||
       !d.summary.trim() ||
-      d.stage !== '待审核'
+      d.stage !== (d.workflow18 ? '待定稿' : '待审核')
     )
       throw Error('请完成标题、正文、情节摘要及人工审核')
     if (!d.changes?.length && !d.noChanges) throw Error('请确认本章无总览变化，或补充待更新内容')
@@ -540,11 +542,23 @@ class Shelf {
     b.version = old.version + 1
     b.revision = old.revision
     b.title = old.title
+    if (b.auditTrail) {
+      b.auditTrail = Object.fromEntries(
+        Object.entries(b.auditTrail).filter(([k]) => Number(k) <= b.latest),
+      )
+    }
     this.tx(() => {
       this.db.prepare('UPDATE archive SET data=?').run(JSON.stringify(arc))
       if (this.hasRuns()) this.db.prepare('DELETE FROM workflow WHERE n>?').run(b.latest)
       this.db.prepare('DELETE FROM chapter WHERE n>?').run(b.latest)
       this.db.exec('DELETE FROM pending')
+      if (!b.latest && (b.ledgerSeal || b.ledgerReport)) {
+        b.handoff = null
+        b.ledgerReport = null
+        b.ledgerSeal = ledgerSeal(b)
+      } else {
+        refreshLedger(b, this.chapter(b.latest))
+      }
       this.index(b)
       this.persist(b)
       this.snapshot(b, '回滚')

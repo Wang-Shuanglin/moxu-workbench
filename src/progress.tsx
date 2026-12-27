@@ -1,5 +1,6 @@
 import { IssueDiff } from './quality'
 import { rounds } from './policy.mjs'
+import { providerLabel, shortModelName, effortLabel } from './terms'
 import React, { useEffect, useRef, useState, useMemo } from 'react'
 import {
   Activity,
@@ -48,12 +49,10 @@ const elapsed = (ms) => {
 }
 const label = (x) =>
   (x.round && ['review', 'revise', 'selection'].includes(x.kind) ? '第 ' + x.round + ' 轮 ' : '') + x.label
-const provider = { codex: 'Codex', agy: 'Antigravity', dsh: 'DSH', chat: 'API', responses: 'API' }
-const shortModel = (m) =>
-  ({ 'gemini-4-neon': 'Neon', 'gemini-helium': 'Helium', 'gpt-6.3-astra': 'Astra' })[m] || m
-const effort = (v) => ({ low: '低', medium: '中', high: '高', xhigh: '极高' })[v] || v
 const name = (j) =>
-  [provider[j.provider], shortModel(j.requested), effort(j.requestedEffort)].filter(Boolean).join(' · ')
+  [providerLabel(j.provider), shortModelName(j.requested), effortLabel(j.requestedEffort)]
+    .filter(Boolean)
+    .join(' · ')
 const icons = {
   review: ClipboardCheck,
   changes: Layers3,
@@ -120,7 +119,7 @@ export function JobBar() {
         <span>
           {rows.length} 次请求
           {totals.length
-            ? ' · 已回传 ' + totals.reduce((s, x) => s + x.total, 0).toLocaleString() + ' token'
+            ? ' · 已回传 ' + totals.reduce((s, x) => s + x.total, 0).toLocaleString() + ' Token'
             : ''}
         </span>
         <span className="grow" />
@@ -182,7 +181,13 @@ export function DraftPreview() {
 function receipt(x) {
   if (x.reused) return '复用本章已有结果 · 未发出新请求'
   return x.model
-    ? '工具回执 · ' + x.model + ' · ' + (x.effort || '未报告档位') + '（' + (x.receipt || '工具') + '）'
+    ? '工具回执 · ' +
+        x.model +
+        ' · ' +
+        (x.effort ? effortLabel(x.effort) : '未报告思考等级') +
+        '（' +
+        (x.receipt || '工具') +
+        '）'
     : x.state === 'done'
       ? '工具未报告型号'
       : '尚未收到型号回执'
@@ -286,23 +291,16 @@ function LiveCard({ x, locate }) {
   const review = x.kind === 'review',
     structured = review || x.kind === 'changes'
   const rows = structured ? partialRows(x.output, review ? 'issues' : 'changes') : []
-  const next = ['single', 'force'].includes(x.mode)
-    ? '等待你处理'
-    : review
-      ? x.mode === 'chosen' || x.round >= rounds(S.b) || !online('write')
-        ? online('plan')
-          ? '提取总览变化'
-          : '等待人工核对'
-        : '按意见与轮次决定是否修订'
-      : x.kind === 'changes'
-        ? '等待你确认定稿'
-        : x.kind === 'goal'
-          ? '起草正文'
-          : online('review')
-            ? '送交审核'
-            : online('plan')
-              ? '提取总览变化'
-              : '等待人工核对'
+  const next =
+    x.mode === 'proposal'
+      ? '等待选择稿件'
+      : review
+        ? '等待作者处理意见'
+        : x.kind === 'changes'
+          ? '等待核对总览更新'
+          : x.kind === 'write'
+            ? '等待作者送审'
+            : '等待你处理'
   return (
     <section className="flowLive">
       <small>
@@ -347,9 +345,7 @@ function LiveCard({ x, locate }) {
           </>
         )}
         {wait >= 35 && (
-          <small className="longWait">
-            已有 {wait} 秒未收到新内容，可继续等待或停止。重试可能再次计费。
-          </small>
+          <small className="longWait">已有 {wait} 秒未收到新内容，可继续等待或停止。重试可能再次计费。</small>
         )}
       </div>
       {review && (
@@ -500,7 +496,7 @@ function HistoryEntry({ x, locate, archived = false }) {
       </summary>
       <small>
         {name(x)} · {x.ended ? elapsed(x.ended - x.start) : '耗时未知'}
-        {x.total != null ? ' · ' + x.total + ' token' : ''}
+        {x.total != null ? ' · ' + x.total + ' Token' : ''}
       </small>
       <small>{receipt(x)}</small>
       {x.reason && <p>{x.reason}</p>}
@@ -606,7 +602,7 @@ export function FlowPanel({ locate = null }: any) {
         </div>
       ) : last ? (
         <div className="flowBox">
-          <b>{d.stage === '待审核' ? '待作者确认' : '已保留草稿'}</b> · 本轮{' '}
+          <b>{d.proposal ? '候选稿待选用' : d.stage === '待定稿' ? '待作者确认' : '已保存当前进度'}</b> · 本轮{' '}
           {group.filter((x) => x.sent).length} 次请求
           {review && (
             <p>

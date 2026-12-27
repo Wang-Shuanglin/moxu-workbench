@@ -10,9 +10,9 @@ export const categories = [
   '阅读体验',
 ]
 export const strategies = {
-  save: { name: '节省额度', rounds: 0, desc: '先审后停，按需手动修订', target: '2–3' },
-  balanced: { name: '均衡创作', rounds: 1, desc: '最多自动修订一轮，优先局部纠错', target: '3–5' },
-  deep: { name: '高质量创作', rounds: 2, desc: '加强前文与伏笔核对，最多修订两轮', target: '5–8' },
+  save: { name: '节省额度', rounds: 0, desc: '不自动生成章纲，按需修订', target: '2–3' },
+  balanced: { name: '均衡创作', rounds: 1, desc: '按阶段起草、审核、修订和核对', target: '3–5' },
+  deep: { name: '高质量创作', rounds: 2, desc: '加强前文与伏笔核对，按需复审', target: '5–8' },
 }
 export const strategy = (b) => strategies[b.strategy] || strategies.balanced
 export const rounds = (b) => Math.min(strategy(b).rounds, b.rounds ?? 2)
@@ -34,11 +34,7 @@ export function category(x) {
 export function severity(x) {
   const value = String(x.severity || '')
   if (/严重|致命|必须|critical|high/i.test(value)) return '严重'
-  return /重要|较重|medium/i.test(value)
-    ? '重要'
-    : value === '提示' || x.source === '本地'
-      ? '提示'
-      : '建议'
+  return /重要|较重|medium/i.test(value) ? '重要' : value === '提示' || x.source === '本地' ? '提示' : '建议'
 }
 export function tickets(d) {
   const all = new Map((d.tickets || []).map((x) => [x.key, x]))
@@ -108,10 +104,18 @@ export const needsDecision = (d, x) =>
   x.decision !== '接受' &&
   (x.suggested || x.decision || d.audit === 'ai' || d.audit === 'external' || !!d.report)
 export function qualityBlock(d) {
+  if (d.proposal) return '请先处理候选稿'
+  if (
+    d.workflow18 &&
+    (d.destination !== 'final' || d.finalVersion !== (d.textVersion || 0) || d.stage !== '待定稿')
+  )
+    return '请从审核或修订进入定稿'
+  const last = d.runs?.at(-1)
+  if (d.workflow18 && last && last.state !== 'done' && !last.dismissed) return '请处理上次中断的任务'
   if (d.authorInput?.text?.trim() || pendingAuthor(d).length) return '请在审核页处理作者修改意见'
   if (d.supplement?.rows?.some((x) => !x.decision)) return '请处理台账补查建议'
   if (outstanding(d).length) return '请先解决严重意见，或明确确认忽略'
-  if (d.changes?.some((x) => needsDecision(d, x))) return '请逐项处理待核对或存疑的变化'
+  if (d.changes?.some((x) => needsDecision(d, x))) return '请批量或逐项确认待核对和存疑的变化'
   if (!applied(d).length && !d.noChanges) return '请补充总览变化，或确认无变化'
   if (d.factsVersion != null && d.factsVersion !== (d.textVersion || 0))
     return '资料对应旧稿，请重新核对正文与总览'
@@ -241,9 +245,7 @@ export function ledgerScan(b) {
     if (
       c.group === '人物' &&
       c.status === '人设' &&
-      cards.some(
-        (r) => r.id !== c.id && r.group === '人物' && r.title.trim() === name && r.status !== '人设',
-      )
+      cards.some((r) => r.id !== c.id && r.group === '人物' && r.title.trim() === name && r.status !== '人设')
     )
       continue
     const line = lines.find(

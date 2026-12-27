@@ -3,7 +3,7 @@ const route = require('./routing.cjs')
 const fs = require('node:fs'),
   os = require('node:os'),
   path = require('node:path')
-const { spawn } = require('node:child_process')
+const { spawn, execFileSync } = require('node:child_process')
 const { atomic, hash } = require('./store.cjs')
 const { randomUUID } = require('node:crypto')
 const system =
@@ -34,6 +34,37 @@ function detect() {
         .map((d) => path.join(folder, d, 'app', 'resources', 'codex.exe'))
         .find((f) => fs.existsSync(f))
     } catch {}
+    if (!codex && process.platform === 'win32') {
+      try {
+        const regBase =
+          'HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages'
+        const keys = execFileSync('reg.exe', ['query', regBase, '/f', 'OpenAI.Codex_', '/k'], {
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 3000,
+        })
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => /\\OpenAI\.Codex_/i.test(l))
+        for (const k of keys) {
+          let rootDir = path.join(folder, path.basename(k))
+          try {
+            const out = execFileSync('reg.exe', ['query', k, '/v', 'PackageRootFolder'], {
+              encoding: 'utf8',
+              windowsHide: true,
+              timeout: 3000,
+            })
+            const m = out.match(/PackageRootFolder\s+REG_\w+\s+(.+)/i)
+            if (m?.[1]?.trim()) rootDir = m[1].trim()
+          } catch {}
+          const candidate = path.join(rootDir, 'app', 'resources', 'codex.exe')
+          if (fs.existsSync(candidate)) {
+            codex = candidate
+            break
+          }
+        }
+      } catch {}
+    }
     const alias = path.join(local, 'Microsoft', 'WindowsApps', 'codex.exe')
     if (!codex && fs.existsSync(alias)) codex = alias
   }
@@ -363,7 +394,7 @@ async function notionSync(shelf, cfg, job) {
     throw Error('远端内容与本地有冲突，已停止写入')
   for (let i = existing.length; i < blocks.length; i += 40)
     await req('blocks/' + page.id + '/children', { children: blocks.slice(i, i + 40) }, 'PATCH')
-  if (shelf.folder === folder && shelf.db === db)
+  if (shelf.folder === folder && shelf.db === db && shelf.id === b.id)
     db.prepare('DELETE FROM pending WHERE version=?').run(job.version)
 }
 module.exports = { detect, ask, prefs, notionSync }

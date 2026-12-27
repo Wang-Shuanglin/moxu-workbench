@@ -35,11 +35,25 @@ export function newDraft(b) {
     stale: false,
   }
 }
+export function effectiveLimits(b) {
+  const l = b?.limits || {}
+  return {
+    min: Number(l.min || 0),
+    max: Number(l.max || 0),
+    ban: String(l.ban || ''),
+    dialogueMin: Number(l.dialogueMin || 0),
+    dialogueMax: Number(l.dialogueMax || 0),
+    singleTitle: !!l.singleTitle,
+    englishWhitelist: String(l.englishWhitelist || ''),
+    checkEnglish: l.checkEnglish !== undefined ? !!l.checkEnglish : !!String(l.englishWhitelist || '').trim(),
+    contextBudget: Number(l.contextBudget) > 0 ? Number(l.contextBudget) : 19000,
+  }
+}
 export function localReview(b) {
   const s = b.draft?.body || '',
     problems = [],
     len = count(s),
-    l = b.limits
+    l = effectiveLimits(b)
   const seen = new Set()
   if (l.min && len < l.min)
     problems.push({
@@ -66,6 +80,27 @@ export function localReview(b) {
   const dialogue = Math.round(
     (100 * (s.match(/“[^”]*”|"[^"]*"/g) || []).join('').length) / Math.max(1, len),
   )
+  if ((l.dialogueMin && dialogue < l.dialogueMin) || (l.dialogueMax && dialogue > l.dialogueMax)) {
+    const range =
+      l.dialogueMin && l.dialogueMax
+        ? l.dialogueMin + '%–' + l.dialogueMax + '%'
+        : l.dialogueMin
+          ? '不低于 ' + l.dialogueMin + '%'
+          : '不超过 ' + l.dialogueMax + '%'
+    problems.push({ quote: '', message: '对话约 ' + dialogue + '%，目标 ' + range })
+  }
+  if (l.singleTitle && /.+与.+|.{2,}和.{2,}/.test(b.draft?.title || ''))
+    problems.push({ quote: '', message: '标题建议采用单一意象' })
+  if (l.checkEnglish) {
+    const allow = new Set(
+      l.englishWhitelist
+        .split(/[,，、\s\n]+/)
+        .map((x) => x.trim())
+        .filter(Boolean),
+    )
+    for (const w of new Set<string>(s.match(/[A-Za-z]+/g) || []))
+      if (!allow.has(w)) problems.push({ quote: w, message: '请核查英文 ' + w })
+  }
   return { len, dialogue, problems }
 }
 export function context(b, extra = '', kind = 'write') {
@@ -184,7 +219,7 @@ export function context(b, extra = '', kind = 'write') {
       return { ...c, score, reason, pin }
     })
     .sort((a, b) => b.score - a.score || (b.chapter || 0) - (a.chapter || 0))
-  let left = 19000
+  let left = effectiveLimits(b).contextBudget
   return scored.map((c) => {
     const omitted = b.omit.includes(c.id)
     const required = c.pin || c.score >= 390

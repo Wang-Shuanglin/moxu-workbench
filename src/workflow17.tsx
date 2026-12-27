@@ -5,16 +5,60 @@ import {
   patchDraft,
   saveAuthor,
   closeAuthor,
-  reviseChosen,
   online,
   task,
   guard,
   toast,
   decideSupplement,
+  applyBatch,
+  batchLocked,
+  batchActions,
+  batchRows,
+  canUndoBatch,
+  undoBatch,
 } from './engine'
 import { pendingAuthor, ledgerScan, factName, due } from './policy.mjs'
 import { MessageSquarePlus, ShieldCheck, BookMarked } from 'lucide-react'
 
+export function BatchButton({
+  kind,
+  disabled = false,
+}: {
+  kind: keyof typeof batchActions
+  disabled?: boolean
+}) {
+  const d = S.b.draft,
+    n = batchRows(kind).length,
+    label = batchActions[kind][1]
+  if (!n) return null
+  return (
+    <button
+      className="btn batchAction"
+      aria-label={label}
+      disabled={disabled || batchLocked(kind)}
+      onClick={guard((event) => {
+        if (event.detail <= 1) applyBatch(kind, d)
+      })}
+    >
+      {label}
+      <span>{n}</span>
+    </button>
+  )
+}
+export function BatchUndo() {
+  if (!canUndoBatch()) return null
+  const { label, count } = S.batchUndo
+  return (
+    <div className="row batchFeedback" role="status">
+      <span>
+        {label} · 已处理 {count} 项
+      </span>
+      <button className="qLink" onClick={guard(undoBatch)}>
+        撤销本次批量操作
+      </button>
+    </div>
+  )
+}
 export function AuthorDesk({ area, accepted, disabled, locate }) {
   const d = S.b.draft,
     input = d.authorInput || {},
@@ -34,20 +78,13 @@ export function AuthorDesk({ area, accepted, disabled, locate }) {
     change({ ...input, quote: q })
     focus()
   }
-  const bad = notes.some((x) => x.quote && !d.body.includes(x.quote))
-  const locked = disabled || bad || !notes.length || !!input.text?.trim() || !online('write')
   return (
     <section id="authorDesk" className="qCard desk17">
       <div className="row between">
         <b>
-          <MessageSquarePlus size={16} /> 作者修改意见 · {notes.length}
+          <MessageSquarePlus size={16} /> 作者批注 · {notes.length}
         </b>
-        <button
-          className="qLink"
-          disabled={disabled}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={quote}
-        >
+        <button className="qLink" disabled={disabled} onMouseDown={(e) => e.preventDefault()} onClick={quote}>
           批注选文
         </button>
       </div>
@@ -62,26 +99,27 @@ export function AuthorDesk({ area, accepted, disabled, locate }) {
       <textarea
         id="authorText"
         rows={2}
-        placeholder="写下修改要求，或先选中左侧原文再批注…"
+        placeholder="写下批注或修改要求，或先选中左侧原文再批注…"
         readOnly={disabled}
         value={input.text || ''}
         onChange={(e) => change({ ...input, text: e.target.value })}
       />
       <div className="row wrap">
-        <small>{input.id ? '编辑中' : '内容随草稿保存'}</small>
+        <small>{input.id ? '编辑中' : '随草稿自动保存'}</small>
         {(input.text || input.id || input.quote) && (
           <button className="qLink" disabled={disabled} onClick={() => change(null)}>
             取消输入
           </button>
         )}
         <button className="btn push" disabled={disabled || !input.text?.trim()} onClick={saveAuthor}>
-          {input.id ? '保存修改' : '添加意见'}
+          {input.id ? '保存批注' : '添加批注'}
         </button>
       </div>
+      <BatchButton kind="authors" disabled={disabled} />
       {all.map((x, i) => (
         <article className="note17" key={x.id}>
           <div className="row between">
-            <b>作者 {i + 1}</b>
+            <b>批注 {i + 1}</b>
             <small>{x.closed ? x.closed : x.applied ? '已修订 · 请核对' : '待处理'}</small>
           </div>
           {x.quote && (
@@ -111,7 +149,7 @@ export function AuthorDesk({ area, accepted, disabled, locate }) {
                   disabled={disabled || input.id === x.id}
                   onClick={() => closeAuthor(x.id, '已解决')}
                 >
-                  确认已解决
+                  标记已解决
                 </button>
                 <button
                   className="qLink"
@@ -129,34 +167,7 @@ export function AuthorDesk({ area, accepted, disabled, locate }) {
           </div>
         </article>
       ))}
-      {!!notes.length && (
-        <>
-          <small>
-            合并时作者意见优先。改稿后自动复审并提取变化，未连接的步骤跳过。请核对结果后确认已解决。
-          </small>
-          <button
-            className="btn"
-            disabled={locked || !!accepted}
-            onClick={guard(() => reviseChosen(false, 'author'))}
-          >
-            仅按作者意见修订并复审
-          </button>
-          <button
-            className="btn primary"
-            disabled={locked || !accepted}
-            onClick={guard(() => reviseChosen(false, 'merge'))}
-          >
-            合并修订并复审 · 作者 {notes.length} ＋ 已采纳 {accepted}
-          </button>
-          <small>
-            {!online('write')
-              ? '撰写模型未连接，可返回手改。'
-              : accepted
-                ? '如需只改作者意见，请先清空下方采纳选择。'
-                : '在下方采纳审核意见后可合并修订。'}
-          </small>
-        </>
-      )}
+      {!!notes.length && <small>待处理批注会自动进入待修订清单，可在修订页手动处理或交给撰写 AI。</small>}
     </section>
   )
 }
@@ -170,12 +181,12 @@ export function LedgerDesk({ onEdit, disabled }) {
     <section id="ledgerDesk" className="qCard desk17">
       <div className="row between">
         <b>
-          <ShieldCheck size={16} /> 台账完整性核验
+          <ShieldCheck size={16} /> 总览完整性核验
         </b>
         <small>本地自动</small>
       </div>
       <small>
-        已比对 {scan.checked} 条资料 · {scan.findings.length} 条提醒 · {scan.unquoted} 项缺少原句
+        已比对 {scan.checked} 条总览条目 · {scan.findings.length} 条提醒 · {scan.unquoted} 项缺少原句
       </small>
       {scan.findings.length > 0 && (
         <details open={scan.findings.some((x) => x.stop) || undefined}>
@@ -221,6 +232,17 @@ export function LedgerDesk({ onEdit, disabled }) {
         )}
       </div>
       {s && <b>上次补查 · {s.rows.length} 条建议</b>}
+      {pending && (
+        <>
+          <div className="row wrap">
+            <BatchButton kind="supplement" disabled={disabled} />
+            <BatchButton kind="replace" disabled={disabled} />
+          </div>
+          <small>
+            仅列入有原文依据的新建议。批量替换只更新同名的待核对建议，保留手工修改和已有决定。列入后还需确认接受。
+          </small>
+        </>
+      )}
       {s?.rows.map((x) => {
         const prev = d.changes.find((c) => factName(c) === factName(x))
         return (
@@ -269,7 +291,7 @@ export function Handoff({ home = false }) {
         <BookMarked size={16} /> 第 {h.n} 章衔接资料 · {r.written.length} 项已写入
       </summary>
       <small>
-        第 {r.n} 章定稿时已核验台账、正文和索引 · {b.backed ? '快照已保存' : '快照待检查'}
+        第 {r.n} 章定稿时已核验正文、总览与索引 · {b.backed ? '书库快照已保存' : '书库快照待检查'}
       </small>
       <details>
         <summary>查看更新详情 · {r.rejected.length} 项未写入</summary>

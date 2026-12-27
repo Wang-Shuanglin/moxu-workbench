@@ -8,7 +8,13 @@ const root = path.resolve(__dirname, '..')
 const testing = process.env.MOXU_TEST === '1'
 const dataDir = path.join(
   root,
-  testing ? (process.env.MOXU_COMPAT_TEST === '1' ? 'qa/compat' : 'qa/session') : 'library',
+  testing
+    ? /^v18-[0-9]+$/.test(process.env.MOXU_SUITE || '')
+      ? 'qa/' + process.env.MOXU_SUITE
+      : process.env.MOXU_COMPAT_TEST === '1'
+        ? 'qa/compat'
+        : 'qa/session'
+    : 'library',
 )
 app.setPath('userData', path.join(dataDir, 'profile'))
 app.setName('墨序')
@@ -107,8 +113,11 @@ async function boot() {
         db = candidate
         return true
       }
-      case 'demo': return db.create(require('./demo.cjs').demo())
+      case 'demo':
+        if (syncing) throw Error('正在同步 Notion，请稍候')
+        return db.create(require('./demo.cjs').demo())
       case 'new':
+        if (syncing) throw Error('正在同步 Notion，请稍候再新建作品')
         return db.create(start(a.title))
       case 'preview': {
         const file = await pick(
@@ -132,6 +141,7 @@ async function boot() {
         }
       }
       case 'import':
+        if (syncing) throw Error('正在同步 Notion，请稍候再导入作品')
         if (!preview) throw Error('请先选择文件')
         {
           const b = db.create(preview)
@@ -157,6 +167,7 @@ async function boot() {
         win.close()
         return
     }
+    if (syncing && db.id && a.id !== db.id) throw Error('正在同步 Notion，请稍候再切换作品')
     db.open(a.id)
     switch (op) {
       case 'open':

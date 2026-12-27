@@ -70,6 +70,10 @@ for (const restart of [false, true])
               : '{"summary":"见到灯塔","changes":[]}',
       )
       await e.resume()
+      assert.equal(calls.length, 1)
+      await e.enterReview()
+      assert.equal(calls.length, 2)
+      await e.enterFinal()
       assert.equal(calls.length, 3)
       for (const x of calls)
         for (const fact of ['原有三枚贝壳', '不知暗号', '塔顶有红光', '先去海边'])
@@ -101,7 +105,7 @@ for (const restart of [false, true])
         await fresh.e.resume()
         calls.push(...fresh.calls)
       }
-      assert.equal(calls.length, 6)
+      assert.equal(calls.length, 4)
       for (const x of calls.slice(3)) {
         for (const word of [
           '去灯塔见守夜人',
@@ -115,7 +119,7 @@ for (const restart of [false, true])
       }
       assert.equal(s.read().latest, 1)
       assert.equal(s.read().draft.n, 2)
-      assert.equal(s.read().draft.stage, '待审核')
+      assert.equal(s.read().draft.stage, '草稿')
       assert.equal(s.read().cards[0].trail[0].text, '原有三枚贝壳')
       assert(s.search('装在布包').length)
     },
@@ -128,7 +132,8 @@ for (const stage of ['独立审稿', '提取总览变化', '修订正文'])
         if (stage === '修订正文' && a.role === 'review') return issue
         return normal(a)
       })
-    await assert.rejects(first.e.resume(), /掉线/)
+    await first.e.resume(false)
+    await assert.rejects(first.e.pipeline(), /掉线/)
     const id = s.id
     s.close()
     s.open(id)
@@ -150,7 +155,8 @@ test('修订无变化时保留问题，停止空转', async (t) => {
     { e, calls } = setup(s, (a) =>
       a.role === 'write' ? '第1章 海风\n\n我剩一枚贝壳。' : a.role === 'review' ? issue : changes,
     )
-  await e.resume()
+  await e.resume(false)
+  await e.pipeline()
   assert.deepEqual(
     calls.map((x) => x.role),
     ['write', 'review', 'write', 'plan'],
@@ -163,7 +169,8 @@ test('修订后相同问题不再连续调用，复审能见原问题', async (t
     { e, calls } = setup(s, (a) =>
       a.action === '修订正文' ? '第1章 海风\n\n我剩一枚贝壳。' : a.role === 'review' ? issue : normal(a),
     )
-  await e.resume()
+  await e.resume(false)
+  await e.pipeline()
   assert.deepEqual(
     calls.map((x) => x.role),
     ['write', 'review', 'write', 'review', 'plan'],
@@ -174,7 +181,8 @@ test('修订后相同问题不再连续调用，复审能见原问题', async (t
 test('章节核对后修改总览，旧报告与变化失效，禁止静默定稿', async (t) => {
   const s = prepare(t),
     { e } = setup(s, normal)
-  await e.resume()
+  await e.resume(false)
+  await e.pipeline()
   e.edit({ cards: e.S.b.cards.map((x, i) => (i ? x : { ...x, text: '五枚贝壳' })) })
   await e.flush()
   assert(s.read().draft.stale)

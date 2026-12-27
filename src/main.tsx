@@ -1,4 +1,18 @@
-import { AuthorDesk, LedgerDesk, Handoff } from './workflow17'
+import { Revision, Proposal } from './revision'
+import { PaperShell, ChapterBadge } from './paper'
+import { providerLabel, ROLE_NAMES, EFFORT_NAMES, roleConnectionLabel } from './terms'
+import {
+  startWriting,
+  enterReview,
+  enterRevision,
+  enterFinal,
+  reviewBlock,
+  workItems,
+  interruptedStep,
+  setTypography,
+  setSettingsDirty,
+} from './engine'
+import { AuthorDesk, LedgerDesk, Handoff, BatchButton, BatchUndo } from './workflow17'
 import {
   StageBar,
   Completion,
@@ -14,7 +28,6 @@ import { applied, needsDecision, outstanding, tickets, rounds, severity, pending
 import { setDecision, revalidate, checkpointDraft } from './engine'
 import React, { useState, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
-import { diffChars } from 'diff'
 import {
   Activity,
   Feather,
@@ -41,38 +54,31 @@ import {
   Compass,
   Bookmark,
   ShieldCheck,
-  PanelRight,
-  Maximize,
-  Minimize,
   Copy,
   Check,
   X,
   Download,
-  FolderOpen,
   RotateCcw,
   Upload,
   PenLine,
   Sparkles,
   SlidersHorizontal,
   BookMarked,
-  Square,
   Pin,
   AlignLeft,
   ScrollText,
   Archive,
-  Network,
   Trash2,
-  FilePlus2,
   Lightbulb,
   ChevronDown,
   RefreshCw,
-  Link,
   TriangleAlert,
-  ChevronUp,
   Cloud,
   Folder,
   Eye,
   Library,
+  Palette,
+  Database,
 } from 'lucide-react'
 import {
   S,
@@ -86,7 +92,6 @@ import {
   call,
   edit,
   patchDraft,
-  manualMode,
   flush,
   read,
   resume,
@@ -96,17 +101,10 @@ import {
   error,
   choose,
   makePrompt,
-  applyBody,
   parseResult,
   task,
   stop,
-  pipeline,
-  autoLabel,
-  maxCalls,
-  uniquePassage,
   reviewItems,
-  reviseChosen,
-  submit,
   draftPage,
   reviewOnly,
   expiredReview,
@@ -118,17 +116,20 @@ import {
   roleOf,
   online,
 } from './engine'
-import { roles, groups, statuses, context, localReview, count, uid } from './model'
+import { roles, groups, statuses, context, localReview, effectiveLimits, count, uid } from './model'
 import { JobBar, FlowPanel, DraftPreview, Compare, Follow, RunHistory } from './progress'
 import './style.css'
+let saveSettingsAction: (() => Promise<void>) | null = null
 const nav: any[] = [
   ['home', '作品首页', BookOpen],
   ['overview', '小说总览', Layers3],
+  ['chapters', '章节目录', ScrollText],
   ['write', '撰写', NotebookPen],
   ['review', '审核', ClipboardCheck],
+  ['revise', '修订', PenLine],
   ['final', '定稿', BookMarked],
   ['history', '历史与备份', History],
-  ['settings', 'AI 与同步', Settings2],
+  ['settings', '设置', Settings2],
 ]
 const icons = [GitBranch, Clock3, Users, Box, Bookmark, Compass, ShieldCheck, Lightbulb]
 const modal = (kind, p = {}) => {
@@ -242,6 +243,16 @@ function Scene({ tone = 0 }: { tone?: number }) {
 }
 function Side() {
   const b = S.b
+  const renderItems = (items) =>
+    items.map(([id, name, I]) => (
+      <button key={id} disabled={!b} className={S.page === id ? 'on' : ''} onClick={guard(() => go(id))}>
+        <I />
+        {name}
+        {b?.draft && id === draftPage(b.draft) && ['write', 'review', 'revise', 'final'].includes(id) && (
+          <i className="dot" aria-hidden="true" title="当前草稿所在步骤" />
+        )}
+      </button>
+    ))
   return (
     <aside className="rail">
       <div className="logo">
@@ -255,25 +266,16 @@ function Side() {
         <span>{b?.title.split('：')[0] || '我的书架'}</span>
         <ChevronDown />
       </button>
-      <small>创作空间</small>
-      {nav.slice(0, 5).map(([id, name, I]) => (
-        <button key={id} disabled={!b} className={S.page === id ? 'on' : ''} onClick={guard(() => go(id))}>
-          <I />
-          {name}
-          {b?.draft && id === draftPage(b.draft) && id !== 'write' && <i className="dot" />}
-        </button>
-      ))}
-      <small>管理</small>
-      {nav.slice(5).map(([id, name, I]) => (
-        <button key={id} disabled={!b} className={S.page === id ? 'on' : ''} onClick={guard(() => go(id))}>
-          <I />
-          {name}
-        </button>
-      ))}
+      <small>全书空间</small>
+      {renderItems(nav.slice(0, 3))}
+      <small>本章流程</small>
+      {renderItems(nav.slice(3, 7))}
+      <small>系统与数据</small>
+      {renderItems(nav.slice(7))}
       <div className="grow" />
       <div className="railfoot">
         <span className="dot" />
-        本地作品库 <span className="push">v1.7.1</span>
+        本地作品库 <span className="push">v1.9.0</span>
       </div>
     </aside>
   )
@@ -285,7 +287,15 @@ function ImportButtons() {
   }
   return (
     <div className="row">
-      <Btn click={async()=>{await flush(); const b=await run('demo');await openBook(b.id)}}>体验样书</Btn>
+      <Btn
+        click={async () => {
+          await flush()
+          const b = await run('demo')
+          await openBook(b.id)
+        }}
+      >
+        体验样书
+      </Btn>
       <Btn click={() => preview(true)}>
         <RotateCcw />
         恢复备份
@@ -351,26 +361,6 @@ function Shelf() {
         </div>
       )}
     </main>
-  )
-}
-function ChapterBadge({ chapter = null, full = false }: any) {
-  const info = statusOf(S.b, chapter)
-  return (
-    <span
-      className={'chapterBadge ' + (chapter ? 'sealed' : info.state === '待确认' ? 'ready' : 'editing')}
-      title={[info.state, info.audit, info.hint].filter(Boolean).join(' · ')}
-    >
-      <strong>
-        {chapter && <Check size={12} />}
-        {info.state}
-      </strong>
-      {full && (
-        <>
-          {info.audit}
-          {info.hint && <em>{info.hint}</em>}
-        </>
-      )}
-    </span>
   )
 }
 function ExportPanel({ initial, n }) {
@@ -511,7 +501,9 @@ function Home() {
                   ? '继续定稿'
                   : draftPage(d) === 'review'
                     ? '继续审核'
-                    : '继续草稿'
+                    : draftPage(d) === 'revise'
+                      ? '继续修订'
+                      : '继续草稿'
                 : b.latest
                   ? '续写'
                   : '写第一章'}
@@ -535,12 +527,12 @@ function Home() {
       </section>
       <div className="stats">
         {[
-          ['正文总字数', words.toLocaleString(), AlignLeft, '情节'],
-          ['人物资料', countG('人物'), Users, '人物'],
-          ['道具与资源', countG('道具'), Box, '道具'],
-          ['未回收伏笔', due.length, GitBranch, '伏笔'],
-        ].map(([label, num, I, g]: any) => (
-          <button key={label} onClick={() => section(g)}>
+          ['正文总字数', words.toLocaleString(), AlignLeft, () => go('chapters')],
+          ['人物资料', countG('人物'), Users, () => section('人物')],
+          ['道具与资源', countG('道具'), Box, () => section('道具')],
+          ['未回收伏笔', due.length, GitBranch, () => section('伏笔')],
+        ].map(([label, num, I, action]: any) => (
+          <button key={label} onClick={guard(action)}>
             <i>
               <I />
             </i>
@@ -563,10 +555,10 @@ function Home() {
                 </Btn>
               }
             >
-              <Compass /> 第 {b.latest + 1} 章 · 创作衔接
+              <Compass /> 第 {b.latest + 1} 章 · 下章思路
             </Rule>
             <p className="lead">
-              {(d?.goal ?? b.next) || '写下这一章的场景、冲突与结尾，或到小说总览与 AI 讨论构思。'}
+              {(d?.goal ?? b.next) || '写下这一章的场景、冲突与结尾，或到小说总览与总览 AI 讨论构思。'}
             </p>
             {d && (
               <div className="flowNote">
@@ -574,18 +566,18 @@ function Home() {
                   第 {d.n} 章 · <ChapterBadge full />
                 </b>
                 <div>
-                  已确认至第 {b.latest} 章 · {d.changes.length} 项待更新，定稿后进入总览
+                  已定稿至第 {b.latest} 章 · {d.changes.length} 项待核对更新，定稿后写入总览
                 </div>
                 {!!d.next && (
                   <details>
-                    <summary>下一章衔接草案</summary>
+                    <summary>下章思路草案</summary>
                     <p>{d.next}</p>
                   </details>
                 )}
               </div>
             )}
             <div className="row wrap">
-              {['正文', '总览', '本地备份'].map((s, i) => (
+              {['正文', '总览', '书库快照'].map((s, i) => (
                 <span className="ok" key={s}>
                   {i === 2 && !b.backed ? <TriangleAlert /> : <Check />}
                   {s}
@@ -593,14 +585,16 @@ function Home() {
                 </span>
               ))}
               {b.pending.length > 0 && (
-                <button onClick={() => go('settings')}>同步待处理 {b.pending.length}</button>
+                <button className="qLink" onClick={guard(() => go('settings', { settingsTab: 'sync' }))}>
+                  同步待处理 {b.pending.length}
+                </button>
               )}
             </div>
           </section>
           <section className="panel">
             <Rule
               right={
-                <Btn kind="plain" click={() => section('情节')}>
+                <Btn kind="plain" click={() => go('chapters')}>
                   全部章节
                   <ChevronRight />
                 </Btn>
@@ -648,7 +642,7 @@ function Home() {
           <section className="panel">
             <Rule
               right={
-                <Btn kind="plain" click={() => go('settings')}>
+                <Btn kind="plain" click={() => go('settings', { settingsTab: 'ai' })}>
                   <Settings2 />
                 </Btn>
               }
@@ -657,14 +651,8 @@ function Home() {
             </Rule>
             {Object.entries(roles).map(([id, name]) => (
               <div key={id} className="agent">
-                <span>{name}</span>
-                <b>
-                  {online(id)
-                    ? S.config[id].model ||
-                      { agy: 'Antigravity', codex: 'Codex', dsh: 'DSH' }[S.config[id].type] ||
-                      S.config[id].type
-                    : '手动'}
-                </b>
+                <span>{ROLE_NAMES[id] || name}</span>
+                <b>{roleConnectionLabel(S.config[id])}</b>
               </div>
             ))}
           </section>
@@ -829,7 +817,7 @@ function Overview() {
           ))}
         </div>
       )}
-      <Continuity overview />
+      {['人物', '道具', '伏笔'].includes(g) && <Continuity overview />}
       <div className="catalog">
         {data.map((c) => (
           <article className="panel record" key={c.id}>
@@ -935,9 +923,7 @@ function Picks() {
             </details>
             <button
               title={c.pin ? '取消指定' : '指定必选'}
-              onClick={() =>
-                c.pin ? edit({ pins: b.pins.filter((x) => x !== c.id) }) : choose(c.id, true)
-              }
+              onClick={() => (c.pin ? edit({ pins: b.pins.filter((x) => x !== c.id) }) : choose(c.id, true))}
               className={c.pin ? 'green' : ''}
             >
               <Pin />
@@ -966,7 +952,7 @@ function ChapterDirectory() {
   function current() {
     searchFor('')
     filterBy('全部')
-    if (d) return go('final')
+    if (d) return go(draftPage(d))
     if (b.latest) return read(b.latest)
   }
   return (
@@ -999,12 +985,8 @@ function ChapterDirectory() {
       <div className="chapters">
         {draft && (
           <>
-            <small>当前稿件</small>
-            <button
-              ref={!r ? selected : null}
-              className={!r ? 'on' : ''}
-              onClick={guard(() => go('final'))}
-            >
+            <small>当前草稿</small>
+            <button onClick={guard(() => go(draftPage(d)))}>
               <span className="chapterName">
                 第{d.n}章　{d.title || '未命名草稿'}
               </span>
@@ -1032,229 +1014,226 @@ function ChapterDirectory() {
     </aside>
   )
 }
-function Finalization() {
+function ChaptersView() {
   const b = S.b,
-    r = S.reading,
-    d = r || b.draft
-  if (!d)
+    r = S.reading
+  if (!b.latest && !b.draft)
     return (
       <main className="content">
-        <h2>章节目录</h2>
-        <p>还没有章节。写好第一章后，可在这里核对正文和总览变化。</p>
-        <Btn kind="primary" click={() => go('write')}>
-          写第一章
-        </Btn>
+        <div className="empty">
+          <ScrollText size={38} />
+          <h2>章节目录为空</h2>
+          <p>写完并定稿第一章后，可在这里按卷浏览、搜索、阅读与导出正文。</p>
+          <Btn kind="primary" click={() => go('write')}>
+            写第一章
+          </Btn>
+        </div>
       </main>
     )
   return (
-    <div className={'finalWorkspace ' + (r ? 'sealedView ' : '') + (S.focus ? 'focus' : '')}>
+    <div className={'chaptersWorkspace ' + (S.focus ? 'focus' : '')}>
       {!S.focus && <ChapterDirectory />}
-      <Writing finalView key={'paper-' + d.n} />
-      {!S.focus && !r && <FinalChecks key={'checks-' + d.n} />}
+      {r ? (
+        <PaperShell
+          chapter={r}
+          reading={r}
+          readOnly
+          toolbarExtra={
+            <>
+              {b.auditTrail?.[r.n]?.runCount > 0 && (
+                <button
+                  onClick={guard(async () => {
+                    const rows = await call('chapterRuns', { n: r.n })
+                    if (S.reading === r) modal('runHistory', { rows, n: r.n })
+                  })}
+                >
+                  <History />
+                  流程记录
+                </button>
+              )}
+              {b.auditTrail?.[r.n]?.versionCount > 0 && (
+                <button
+                  onClick={guard(async () => {
+                    const archive = await call('chapterVersions', { n: r.n }),
+                      rows = await call('chapterRuns', { n: r.n })
+                    if (S.reading === r) modal('versionArchive', { archive, rows, n: r.n })
+                  })}
+                >
+                  <History />
+                  定稿版本
+                </button>
+              )}
+            </>
+          }
+          metaRight={
+            <div className="row">
+              <small>{r.volume || b.volume}</small>
+              <Btn kind="plain" disabled={!!S.busy} click={() => resume()}>
+                {b.draft ? '回到当前章' : '续写下一章'}
+                <ArrowRight />
+              </Btn>
+            </div>
+          }
+          onExport={() => modal('manuscript', { initial: 'chapter', n: r.n })}
+          statusText="已定稿 · 只读"
+          footRight={
+            <div className="row">
+              <Btn disabled={r.n <= 1} click={() => read(r.n - 1)}>
+                上一章
+              </Btn>
+              <Btn disabled={r.n >= b.latest} click={() => read(r.n + 1)}>
+                下一章
+              </Btn>
+            </div>
+          }
+        />
+      ) : (
+        <main className="content">
+          <div className="empty">
+            <BookOpen size={36} />
+            <h2>选择左侧已定稿章节开始阅读</h2>
+            <p>
+              {b.draft
+                ? '当前正在创作第 ' + b.draft.n + ' 章，点击下方可直接回到创作工作区。'
+                : '本书尚未有已定稿章节。'}
+            </p>
+            {b.draft && (
+              <Btn kind="primary" click={() => go(draftPage(b.draft))}>
+                回到第 {b.draft.n} 章
+              </Btn>
+            )}
+          </div>
+        </main>
+      )}
+    </div>
+  )
+}
+function Finalization() {
+  const b = S.b,
+    d = b.draft
+  if (!d)
+    return (
+      <main className="content">
+        <div className="empty">
+          <BookMarked size={38} />
+          <h2>当前没有待定稿的章节</h2>
+          <p>起草并审核完一章后，可在这里核对情节摘要、总览更新并确认定稿。</p>
+          <div className="row" style={{ justifyContent: 'center', marginTop: 12 }}>
+            <Btn kind="primary" click={() => go('write')}>
+              {b.latest ? '开始下一章' : '写第一章'}
+            </Btn>
+            {b.latest > 0 && <Btn click={() => go('chapters')}>查看章节目录</Btn>}
+          </div>
+        </div>
+      </main>
+    )
+  const readyForFinal = draftPage(d) === 'final'
+  return (
+    <div className={'finalWorkspace twoCol ' + (S.focus ? 'focus' : '')}>
+      <PaperShell
+        key={'paper-' + d.n}
+        chapter={d}
+        readOnly
+        bodyPlaceholder="还没有正文，请返回撰写。"
+        metaRight={<small>{b.volume} · 定稿前预览</small>}
+        onOpenDiff={() => modal('diff')}
+        onExport={() => modal('manuscript', { initial: 'draft', n: d.n })}
+        statusText="定稿预览 · 只读"
+        footRight={
+          <div className="row wrap">
+            <Btn kind="plain" click={() => go('write')}>
+              <PenLine />
+              返回撰写
+            </Btn>
+            {readyForFinal && (
+              <Btn disabled={!!S.busy} click={enterRevision}>
+                返回修订
+              </Btn>
+            )}
+            <Btn disabled={!d.body.trim()} click={() => go('review')}>
+              <ClipboardCheck />
+              查看审核
+            </Btn>
+          </div>
+        }
+      />
+      {!S.focus &&
+        (readyForFinal ? (
+          <FinalChecks key={'checks-' + d.n} />
+        ) : (
+          <aside className="reviewSide entrance18">
+            <div className="stack">
+              <h3>本章尚未进入定稿</h3>
+              <p>请先完成撰写、审核与待修订清单，再核对情节摘要与总览更新。你可随时通过左侧「章节目录」阅读已定稿章节。</p>
+              <div className="row wrap">
+                <Btn kind="primary" click={() => go(draftPage(d))}>
+                  回到当前步骤
+                </Btn>
+                {d.body.trim() && !reviewBlock(d) && (
+                  <Btn disabled={!!S.busy} click={enterFinal}>
+                    直接进入定稿
+                  </Btn>
+                )}
+              </div>
+            </div>
+          </aside>
+        ))}
     </div>
   )
 }
 
-function Writing({ finalView = false } = {}) {
+function Writing() {
   const b = S.b,
-    r = finalView ? S.reading : null,
-    d = r || b.draft,
-    ta = useRef<HTMLTextAreaElement>(null)
-  const [selection, Sel] = useState<any>(null)
-  const [size, Size] = useState(+(localStorage.font || 18))
-  const [spacing, Space] = useState(+(localStorage.spacing || 2))
-  const [wide, Wide] = useState(localStorage.wide === 'y')
-  useEffect(() => {
-    if (ta.current) ta.current.scrollTop = Number(sessionStorage[b.id + '-' + d?.n] || 0)
-    Sel(null)
-  }, [d?.n, !!r])
+    d = b.draft
   if (!d) return null
-  const step = (k) => task(k, d.remark)
-  const paper = (
-    <div className="paper">
-      <div className="toolbar row">
-        <button title="专注模式" onClick={() => set({ focus: !S.focus })}>
-          {S.focus ? <Minimize /> : <Maximize />}
-        </button>
-        <button onClick={() => Size(+(localStorage.font = Math.max(14, size - 1)))}>A−</button>
-        <span>{size}</span>
-        <button onClick={() => Size(+(localStorage.font = Math.min(30, size + 1)))}>A+</button>
-        <button
-          title="切换行距"
-          onClick={() => Space(+(localStorage.spacing = spacing === 2 ? 2.35 : spacing > 2 ? 1.7 : 2))}
-        >
-          行距 {spacing}
-        </button>
-        <button
-          title="切换正文宽度"
-          onClick={() => {
-            localStorage.wide = wide ? 'n' : 'y'
-            Wide(!wide)
-          }}
-        >
-          {wide ? '窄版' : '宽版'}
-        </button>
-        <span className="grow" />
-        {r && b.auditTrail?.[r.n]?.runCount > 0 && (
-          <button
-            onClick={guard(async () => {
-              const rows = await call('chapterRuns', { n: r.n })
-              if (S.reading === r) modal('runHistory', { rows, n: r.n })
-            })}
-          >
-            <History />
-            流程记录
-          </button>
-        )}
-        {r && b.auditTrail?.[r.n]?.versionCount > 0 && (
-          <button
-            onClick={guard(async () => {
-              const archive = await call('chapterVersions', { n: r.n }),
-                rows = await call('chapterRuns', { n: r.n })
-              if (S.reading === r) modal('versionArchive', { archive, rows, n: r.n })
-            })}
-          >
-            <History />
-            定稿版本
-          </button>
-        )}
-        {!r && (
-          <button title="版本对照" onClick={() => modal('diff')}>
-            <History />
-            对照
-          </button>
-        )}
-        <button
-          title="复制标题与纯正文"
-          onClick={guard(() => copy('第' + d.n + '章 ' + d.title + '\n\n' + d.body))}
-        >
-          <Copy />
-          复制
-        </button>
-        <button
-          disabled={!d.body.trim() || !!S.busy || !!S.lock}
-          onClick={() => modal('manuscript', { initial: r ? 'chapter' : 'draft', n: d.n })}
-        >
-          <Download />
-          导出本章
-        </button>
-      </div>
-      <div className={'sheet ' + (wide ? 'wide' : '')}>
-        <div className="row between">
-          <span className="kicker">
-            第 {d.n} 章　
-            <ChapterBadge chapter={r} full />
-          </span>
-          {r ? (
-            <Btn kind="plain" disabled={!!S.busy} click={() => resume()}>
-              {b.draft ? '回到当前章' : '续写'}
-              <ArrowRight />
-            </Btn>
-          ) : finalView ? (
-            <small>{b.volume} · 定稿前预览</small>
-          ) : (
-            <Btn kind="plain" click={() => modal('volume')}>
-              {b.volume}
-              <PenLine />
-            </Btn>
-          )}
-        </div>
-        {!finalView && S.live?.kind === 'write' ? (
-          <DraftPreview />
-        ) : (
-          <>
-            <input
-              className="headline"
-              readOnly={finalView || !!S.live}
-              placeholder="输入章节标题"
-              value={d.title}
-              onChange={(e) => patchDraft({ title: e.target.value })}
-            />
-            <textarea
-              ref={ta}
-              style={{ fontSize: size, lineHeight: spacing }}
-              className="editor"
-              readOnly={finalView || !!S.live}
-              placeholder={finalView ? '还没有正文，请返回撰写。' : '在这里落笔，或从右侧发起 AI 起草…'}
-              spellCheck={false}
-              value={d.body}
-              onChange={(e) => patchDraft({ body: e.target.value })}
-              onScroll={(e) => (sessionStorage[b.id + '-' + d.n] = e.currentTarget.scrollTop)}
-              onSelect={(e) => {
-                const t = e.currentTarget
-                Sel(
-                  t.selectionStart === t.selectionEnd
-                    ? null
-                    : {
-                        start: t.selectionStart,
-                        end: t.selectionEnd,
-                        text: t.value.slice(t.selectionStart, t.selectionEnd),
-                      },
-                )
-              }}
-            />
-          </>
-        )}
-        <div className="row between foot">
-          <span>
-            {count(d.body)} 字 ·{' '}
-            {finalView ? '只读' : S.live ? '任务中 · 只读' : S.saving ? '保存中' : '本地已保存'}
-          </span>
-          {r ? (
-            <div className="row">
-              <Btn disabled={d.n <= 1} click={() => read(d.n - 1)}>
-                上一章
-              </Btn>
-              <Btn disabled={d.n >= b.latest} click={() => read(d.n + 1)}>
-                下一章
-              </Btn>
-            </div>
-          ) : finalView ? (
-            <div className="row wrap">
-              <Btn kind="plain" click={() => go('write')}>
-                <PenLine />
-                返回撰写
-              </Btn>
-              <Btn disabled={!d.body.trim()} click={() => go('review')}>
-                <ClipboardCheck />
-                继续审核
-              </Btn>
-            </div>
-          ) : (
-            <div className="row wrap">
-              <Btn kind="primary" disabled={!!S.busy || !d.body.trim()} click={() => submit()}>
-                <ClipboardCheck />
-                进入审核
-              </Btn>
-              <Btn
-                kind=""
-                disabled={!!S.busy || !d.body.trim()}
-                click={() => submit(true)}
-                title="打开核对面板，不调用模型"
-              >
-                <Check />
-                直接定稿
-              </Btn>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  )
-  if (finalView) return paper
   return (
     <div className={'writing ' + (S.focus ? 'focus' : '')}>
-      {paper}
+      <PaperShell
+        chapter={d}
+        readOnly={!!S.live || !!d.proposal}
+        onTitleChange={(title) => patchDraft({ title })}
+        onBodyChange={(body) => patchDraft({ body })}
+        metaRight={
+          <Btn kind="plain" click={() => modal('volume')}>
+            {b.volume}
+            <PenLine />
+          </Btn>
+        }
+        livePreview={S.live?.kind === 'write' ? <DraftPreview /> : null}
+        onOpenDiff={() => modal('diff')}
+        onExport={() => modal('manuscript', { initial: 'draft', n: d.n })}
+        statusText={S.live ? '任务中 · 只读' : S.saving ? '保存中' : '本地已保存'}
+        footRight={
+          <div className="row wrap">
+            {d.body.trim() && (
+              <Btn disabled={!!S.busy || !!d.proposal || !!interruptedStep(d)} click={startWriting}>
+                <RefreshCw />
+                重新撰写
+              </Btn>
+            )}
+            <Btn
+              kind="primary"
+              disabled={!!S.busy || !d.body.trim() || !!d.proposal || !!interruptedStep(d)}
+              click={enterReview}
+            >
+              <ClipboardCheck />
+              进入审核
+            </Btn>
+          </div>
+        }
+      />
       {!S.focus && (
         <aside className="assistant">
           <div className="tabs">
-            {['任务', '规划', '进度', '资料', '记录'].map((t) => (
+            {['任务', '规划', '资料', '进度', '记录'].map((t) => (
               <button key={t} className={S.side === t ? 'on' : ''} onClick={() => set({ side: t })}>
                 {t}
               </button>
             ))}
           </div>
-          {S.side === '规划' ? (
+          {d.proposal?.kind === 'write' ? (
+            <Proposal />
+          ) : S.side === '规划' ? (
             <Planner />
           ) : S.side === '进度' ? (
             <>
@@ -1270,7 +1249,7 @@ function Writing({ finalView = false } = {}) {
               <Handoff />
               <Rule
                 right={
-                  <Btn kind="plain" click={() => go('settings')}>
+                  <Btn kind="plain" click={() => go('settings', { settingsTab: 'ai' })}>
                     <Settings2 />
                   </Btn>
                 }
@@ -1284,7 +1263,7 @@ function Writing({ finalView = false } = {}) {
                 value={d.goal}
                 onChange={(e) => patchDraft({ goal: e.target.value })}
               />
-              <label>写作要求 / 修改意见</label>
+              <label>写作要求</label>
               <textarea
                 rows={3}
                 readOnly={!!S.live}
@@ -1294,49 +1273,32 @@ function Writing({ finalView = false } = {}) {
               />
               <Btn click={() => set({ side: '资料' })}>
                 <Layers3 />
-                已选 {context(b, '').filter((c) => c.selected).length} 份资料
+                已选 {context(b, '').filter((c) => c.selected).length} 份参考资料
                 <ChevronRight />
               </Btn>
 
-              <div className="row wrap">
-                <Btn
-                  kind="primary"
-                  disabled={!!S.busy || !!d.auto || !!d.pendingStep || !!d.accepted?.length}
-                  click={() => step(d.body ? 'revise' : 'write')}
-                >
-                  <PenLine />
-                  {d.body ? '全文修订' : '仅起草'}
-                </Btn>
-                <Btn
-                  disabled={!selection || !!S.busy || !!d.auto || !!d.pendingStep || !!d.accepted?.length}
-                  click={() => task('selection', d.remark, selection)}
-                >
-                  选段改写
-                </Btn>
-              </div>
               {!d.body.trim() && (
-                <>
-                  <Btn disabled={!!S.busy} click={pipeline}>
-                    <Sparkles />
-                    起草、审核并修订
-                  </Btn>
-                  <small>自动流程最多 {maxCalls()} 次请求，完成后等你确认。</small>
-                </>
-              )}
-              {d.auto || d.pendingStep || d.accepted?.length ? (
-                <Btn click={() => go('review')}>
-                  继续处理审核任务 <ArrowRight />
+                <Btn kind="primary" disabled={!!S.busy || !!interruptedStep(d)} click={startWriting}>
+                  <PenLine />
+                  起草正文
                 </Btn>
-              ) : d.body.trim() ? (
-                <small>全文修订按上方要求改稿。如需审稿或自动审核与修订，请进入审核页。</small>
+              )}
+              {interruptedStep(d) ? (
+                <Btn click={() => resume(false)}>恢复中断步骤</Btn>
+              ) : d.proposal ? (
+                <Btn click={() => go('revise')}>查看修订候选稿</Btn>
               ) : null}
-              <Btn kind="plain" click={() => preview(d.body ? 'revise' : 'write', d.remark)}>
+              <Btn
+                kind="plain"
+                disabled={!!S.busy || !!d.proposal || !!interruptedStep(d)}
+                click={() => preview('write', d.remark)}
+              >
                 <Eye />
                 预览或手动交接任务
               </Btn>
               <small>
-                {online('write') ? '撰写 · ' + S.config.write.type : '撰写 AI 未连接，可先手写'}
-                　·　最多修订 {rounds(b)} 轮
+                撰写 AI：{roleConnectionLabel(S.config.write)} ·{' '}
+                {online('review') ? '进入审核后自动审核一次' : '审核 AI 未连接，进入审核后可手动批注'}
               </small>
             </div>
           ) : S.side === '资料' ? (
@@ -1344,9 +1306,9 @@ function Writing({ finalView = false } = {}) {
           ) : (
             <div className="stack compact">
               <Btn disabled={!!S.busy} click={() => checkpointDraft()}>
-                保存完整版本
+                保存当前草稿版本
               </Btn>
-              <Btn click={() => modal('diff')}>查看修订版本</Btn>
+              <Btn click={() => modal('diff')}>查看草稿版本对照</Btn>
               {S.last && (
                 <details open>
                   <summary>最近返回内容</summary>
@@ -1370,329 +1332,289 @@ function Review() {
   const b = S.b,
     d = b.draft,
     area = useRef<HTMLTextAreaElement>(null)
-  const jump = (id) => {
-    set({ inspect: false })
-    requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: 'start' }))
-  }
-  if (!d) return null
   const [cat, setCat] = useState('全部')
+  const [subTab, setSubTab] = useState<'issues' | 'author' | 'history'>('issues')
+  if (!d) return null
+  const jumpAuthor = () => {
+    set({ inspect: false })
+    setSubTab('author')
+    requestAnimationFrame(() => document.getElementById('authorText')?.focus())
+  }
   const unhandled = !!d.accepted?.length
   const obsolete = expiredReview(d)
-  const { len, dialogue, problems } = localReview(b)
+  const { dialogue, problems } = localReview(b)
   function locate(q) {
     const el = area.current,
       i = d.body.indexOf(q)
-    if (i < 0 || !q || i !== d.body.lastIndexOf(q)) return toast('无法唯一定位，请核对当前稿')
+    if (!el || i < 0 || !q || i !== d.body.lastIndexOf(q)) return toast('无法唯一定位，请核对当前稿')
     el.focus()
     el.setSelectionRange(i, i + q.length)
     el.scrollTop = 0
     el.scrollTop = Math.max(0, (el.scrollHeight * i) / d.body.length - el.clientHeight / 3)
   }
   const items = reviewItems(b),
-    accepted = items.filter((x) => d.accepted?.includes(x.key)).map((x) => x.key)
+    accepted = d.accepted || []
   const nSevere = items.filter((x) => x.severity === '严重').length
+  const authorCount = pendingAuthor(d).length
+  const historyCount = tickets(d).length
   const toggle = (key) =>
     patchDraft(
       { accepted: accepted.includes(key) ? accepted.filter((k) => k !== key) : [...accepted, key] },
       false,
     )
-  const disabled = !!S.busy || !!d.pendingStep || !!d.auto
-  const service = (role) =>
-    ({ agy: 'Antigravity', codex: 'Codex', dsh: 'DSH', off: '手动' })[S.config[role]?.type || 'off'] ||
-    S.config[role]?.model ||
-    'API'
+  const disabled = !!S.busy || !!interruptedStep(d) || !!d.proposal
+  const block = reviewBlock(d),
+    queue = workItems(),
+    waiting = interruptedStep(d)
   return (
-    <div className="review">
-      <section className="paper">
-        <div className="toolbar row between">
-          <Btn kind="plain" click={() => go('write')}>
+    <div className={'review ' + (S.focus ? 'focus' : '')}>
+      <PaperShell
+        chapter={d}
+        areaRef={area}
+        readOnly
+        toolbarLeft={
+          <button onClick={guard(() => go('write'))}>
             <ChevronLeft />
-            返回修改
-          </Btn>
-          <span>
-            {len} 字　·　对话 {dialogue}%
-          </span>
-          <Btn kind="plain" click={() => modal('diff')}>
-            版本对照
-          </Btn>
-        </div>
-        <div className="sheet">
-          <div className="kicker">
-            第 {d.n} 章　
-            <ChapterBadge full />
-          </div>
-          <input
-            readOnly
-            className="headline"
-            placeholder="填写章节标题"
-            value={d.title}
-            onChange={(e) => patchDraft({ title: e.target.value })}
-          />
-          <textarea
-            readOnly
-            ref={area}
-            className="editor"
-            spellCheck={false}
-            value={d.body}
-            onChange={(e) => patchDraft({ body: e.target.value })}
-          />
-          <div className="foot">
-            <Btn kind="plain" click={() => copy('第' + d.n + '章 ' + d.title + '\n\n' + d.body)}>
-              <Copy />
-              复制标题与正文
-            </Btn>
-            <Btn
-              kind="plain"
-              disabled={!d.body.trim() || !!S.busy}
-              click={() => modal('manuscript', { initial: 'draft', n: d.n })}
+            返回撰写
+          </button>
+        }
+        metaRight={<small>{b.volume} · 审核预览</small>}
+        onOpenDiff={() => modal('diff')}
+        onExport={() => modal('manuscript', { initial: 'draft', n: d.n })}
+        footLeftExtra={'对话 ' + dialogue + '%'}
+        statusText={S.live ? '任务中 · 只读' : '只读'}
+        footRight={
+          <div className="row wrap">
+            <button
+              className="btn"
+              disabled={disabled && S.live?.kind !== 'review'}
+              onClick={jumpAuthor}
             >
-              <Download />
-              导出本章
-            </Btn>
-            <button className="qLink" disabled={disabled} onClick={() => jump('authorDesk')}>
-              作者意见
+              添加作者批注
             </button>
-            <small className="push">{S.live ? '任务中 · 只读' : '审核预览 · 只读'}</small>
           </div>
-        </div>
-      </section>
-      <aside className="reviewSide">
-        <div className="reviewJump">
-          <button
-            aria-pressed={!!S.inspect}
-            onClick={() => {
-              set({ inspect: true })
-              document.querySelector('.reviewSide>.stack')?.scrollTo(0, 0)
-            }}
-          >
-            本章进度
-          </button>
-          <button aria-pressed={!S.inspect} onClick={() => jump('reviewCheck')}>
-            <ClipboardCheck />
-            审核意见 · {items.length}
-          </button>
-        </div>
-        <div className="stack">
-          {S.inspect && (
-            <>
-              <FlowPanel locate={locate} />
-              {!S.live && <Btn click={() => jump('reviewCheck')}>查看审核意见</Btn>}
-            </>
-          )}
-          <div id="reviewCheck">
-            <small>{statusOf(b).audit} · 独立审稿只给意见</small>
+        }
+      />
+      {!S.focus && (
+        <aside className="reviewSide">
+          <div className="reviewJump">
+            <button aria-pressed={!S.inspect} onClick={() => set({ inspect: false })}>
+              <ClipboardCheck />
+              审核意见 · {items.length}
+            </button>
+            <button
+              aria-pressed={!!S.inspect}
+              onClick={() => {
+                set({ inspect: true })
+                document.querySelector('.reviewSide>.stack')?.scrollTo(0, 0)
+              }}
+            >
+              <Activity />
+              本章进度
+            </button>
           </div>
-          <Rule
-            right={
-              <Btn click={reviewOnly} disabled={disabled || unhandled || !d.body.trim()}>
-                独立审稿
-              </Btn>
-            }
-          >
-            <ClipboardCheck /> 审核意见
-          </Rule>
-          <div className="muted">
-            本地扫描 {problems.length} 条 ·{' '}
-            {obsolete ? '旧报告已过期，可重新审稿或直接人工核对' : d.report || '尚无 AI 报告，可人工审核'}
-          </div>
-          <AuthorDesk area={area} accepted={accepted.length} disabled={disabled} locate={locate} />
-          <IssueSummary />
-          {d.auto && !S.live && !S.inspect && (
-            <div className="warning">
-              任务尚未完成 · 待继续{autoLabel(d)}
-              <Btn disabled={!!S.busy} click={pipeline}>
-                继续{autoLabel(d)}
-              </Btn>
-              <Btn disabled={!!S.busy} click={manualMode}>
-                转为手动
-              </Btn>
-            </div>
-          )}
-          {d.stopReason && <div className="warning">{d.stopReason}</div>}
-          {d.reviewKey && (
-            <Btn kind="plain" disabled={disabled || unhandled} click={() => reviewOnly(true)}>
-              重新审稿 · 1 次
-            </Btn>
-          )}
-          {d.stale && <div className="warning">正文、目标或参考资料已修改，请重新核对摘要和总览变化。</div>}
-          {nSevere > 0 && (
-            <div className="warning">仍有 {nSevere} 条严重意见。定稿前请核对原文和待更新总览。</div>
-          )}
-          {!!(items.length || d.ignored?.length || d.pendingStep || unhandled) && (
-            <div className="stack reviewActions">
-              <div className="row wrap">
-                <b>
-                  已采纳 {accepted.length} / {items.length}
-                </b>
-                <Btn
-                  kind="plain"
-                  disabled={disabled || !items.length}
-                  click={() => patchDraft({ accepted: items.map((x) => x.key) }, false)}
-                >
-                  采纳全部
-                </Btn>
-                {unhandled && (
-                  <Btn kind="plain" disabled={disabled} click={() => patchDraft({ accepted: [] }, false)}>
-                    清空选择
-                  </Btn>
+          <div className="stack">
+            {S.inspect || !!waiting ? (
+              <>
+                <FlowPanel locate={locate} />
+                {!S.live && !waiting && <Btn click={() => set({ inspect: false })}>返回审核意见</Btn>}
+              </>
+            ) : (
+              <>
+                <div className="reviewSummaryCard">
+                  <div className="row between wrap">
+                    <div>
+                      <b>{statusOf(b).audit}</b>
+                      <small style={{ display: 'block' }}>
+                        本地检查 {problems.length} 条 ·{' '}
+                        {obsolete
+                          ? '旧报告已过期，可重新审核或人工核对'
+                          : d.report || '尚无 AI 审核报告'}
+                      </small>
+                    </div>
+                    <div className="row wrap">
+                      <Btn click={reviewOnly} disabled={disabled || unhandled || !d.body.trim()}>
+                        {d.report && !obsolete ? '开始审核' : '开始审核'}
+                      </Btn>
+                      {d.reviewKey && (
+                        <Btn kind="plain" disabled={disabled || unhandled} click={() => reviewOnly(true)}>
+                          重新审核
+                        </Btn>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                {d.stopReason && <div className="warning">{d.stopReason}</div>}
+                {d.stale && <div className="warning">正文、目标或参考资料已修改，定稿前需重新核对摘要与总览更新。</div>}
+                {nSevere > 0 && (
+                  <div className="warning">仍有 {nSevere} 条严重意见，定稿前请处理或明确保留原文。</div>
                 )}
-                {!!d.ignored?.length && (
-                  <Btn
-                    kind="plain"
-                    disabled={disabled}
-                    click={() =>
-                      patchDraft(
-                        {
-                          ignored: [],
-                          tickets: tickets({ ...d, accepted: [] }).map((t) =>
-                            t.status === '作者忽略' ? { ...t, status: '待处理' } : t,
-                          ),
-                        },
-                        false,
-                      )
-                    }
+                <div className="subTabs">
+                  <button
+                    aria-pressed={subTab === 'issues'}
+                    onClick={() => setSubTab('issues')}
                   >
-                    恢复忽略
-                  </Btn>
+                    本轮意见 ({items.length})
+                  </button>
+                  <button
+                    aria-pressed={subTab === 'author'}
+                    onClick={() => setSubTab('author')}
+                  >
+                    作者批注 ({authorCount})
+                  </button>
+                  <button
+                    aria-pressed={subTab === 'history'}
+                    onClick={() => setSubTab('history')}
+                  >
+                    审核记录 ({historyCount})
+                  </button>
+                </div>
+                {subTab === 'author' ? (
+                  <AuthorDesk
+                    area={area}
+                    accepted={accepted.length}
+                    disabled={disabled && S.live?.kind !== 'review'}
+                    locate={locate}
+                  />
+                ) : subTab === 'history' ? (
+                  <IssueSummary />
+                ) : (
+                  <>
+                    {!!(items.length || d.ignored?.length || d.pendingStep || unhandled) && (
+                      <div className="stack reviewActions">
+                        <div className="row wrap">
+                          <b>
+                            已加入修订 {accepted.length} / {new Set([...accepted, ...items.map((x) => x.key)]).size}
+                          </b>
+                          <BatchButton kind="adopt" disabled={disabled} />
+                          {unhandled && (
+                            <Btn kind="plain" disabled={disabled} click={() => patchDraft({ accepted: [] }, false)}>
+                              清空选择
+                            </Btn>
+                          )}
+                          {!!d.ignored?.length && (
+                            <Btn
+                              kind="plain"
+                              disabled={disabled}
+                              click={() =>
+                                patchDraft(
+                                  {
+                                    ignored: [],
+                                    tickets: tickets({ ...d, accepted: [] }).map((t) =>
+                                      t.status === '作者忽略' ? { ...t, status: '待处理' } : t,
+                                    ),
+                                  },
+                                  false,
+                                )
+                              }
+                            >
+                              恢复忽略
+                            </Btn>
+                          )}
+                        </div>
+                        <small>加入修订只将意见放入待修订清单，不会立即改写正文。</small>
+                      </div>
+                    )}
+                    {items.length > 0 && (
+                      <select aria-label="筛选审核类型" value={cat} onChange={(e) => setCat(e.target.value)}>
+                        <option value="全部">全部类别 · {items.length}</option>
+                        {[...new Set(items.map((x) => x.category))].map((k: string) => (
+                          <option key={k} value={k}>
+                            {k} · {items.filter((x) => x.category === k).length}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {!items.length && (
+                      <div className="qCard">
+                        <p>当前没有待处理的审核意见。你可以点击上方「开始审核」、切换到「作者批注」补充修改要求，或直接进入定稿。</p>
+                      </div>
+                    )}
+                    {items
+                      .filter((x) => cat === '全部' || !items.some((y) => y.category === cat) || x.category === cat)
+                      .map((x) => (
+                        <div key={x.key} className={'issue reviewItem' + (accepted.includes(x.key) ? ' chosen' : '')}>
+                          <b>
+                            {tickets(d).find((t) => t.key === x.key)?.number || x.source} · {x.category} ·{' '}
+                            {x.fresh ? '新发现 · ' : ''}
+                            {x.severity || '建议'}
+                          </b>{' '}
+                          {x.message}
+                          {x.quote && <blockquote>{x.quote}</blockquote>}
+                          {x.basis && <small>依据 · {x.basis}</small>}
+                          {x.source === 'AI' && (
+                            <small>
+                              {accepted.includes(x.key) ? '已加入修订' : tickets(d).find((t) => t.key === x.key)?.status}
+                            </small>
+                          )}
+                          <div className="row wrap">
+                            {x.quote &&
+                              (d.body.indexOf(x.quote) < 0 ||
+                              d.body.indexOf(x.quote) !== d.body.lastIndexOf(x.quote) ? (
+                                <small>引文无法唯一匹配，请手动核对</small>
+                              ) : (
+                                <Btn kind="plain" click={() => locate(x.quote)}>
+                                  定位原文
+                                </Btn>
+                              ))}
+                            <Btn kind="plain" disabled={disabled} click={() => toggle(x.key)}>
+                              {accepted.includes(x.key) ? '移出修订' : '加入修订'}
+                            </Btn>
+                            <Btn kind="plain" disabled={disabled} click={() => setDecision(x.key, '作者忽略')}>
+                              保留原文
+                            </Btn>
+                          </div>
+                        </div>
+                      ))}
+                  </>
                 )}
-              </div>
-              <small>
-                采纳只做标记。执行后由 {service('write')} 修订 → {service('review')} 复审 →{' '}
-                {service('plan')} 提取变化，随后停在人工审核。手动环节会跳过。
-              </small>
+                <div className="row wrap">
+                  <Btn kind="plain" disabled={disabled || unhandled} click={() => preview('review')}>
+                    手动交接
+                  </Btn>
+                  <Btn kind="plain" click={() => modal('materials')}>
+                    参考资料
+                  </Btn>
+                </div>
+              </>
+            )}
+          </div>
+          <div className="finalBar reviewBar">
+            <div className="blockLine">
+              <span>
+                {S.live
+                  ? '审核中 · 可随时切换至「作者批注」添加批注'
+                  : block || (items.length ? '未加入修订的建议仅作参考' : '可直接进入定稿，或进入修订主动润色')}
+              </span>
+            </div>
+            <div className="fix">
               <Btn
-                kind="primary"
-                disabled={
-                  !!S.busy || (!d.pendingStep && !accepted.length) || (!online('write') && !d.pendingStep)
-                }
-                click={() => reviseChosen()}
+                kind={queue.length || block ? 'primary' : ''}
+                disabled={disabled || !!waiting || !!d.authorInput?.text?.trim() || !!d.proposal}
+                click={enterRevision}
               >
-                {d.pendingStep === 'changes'
-                  ? '继续提取变化'
-                  : d.pendingStep
-                    ? '继续复审与提取'
-                    : '按采纳意见修订并复审'}
+                进入修订
+                <ArrowRight />
               </Btn>
-              {accepted.length === 1 &&
-                !disabled &&
-                online('write') &&
-                uniquePassage(
-                  d,
-                  items.find((x) => x.key === accepted[0]),
-                ) && <Btn click={() => reviseChosen(true)}>只改引文并复审 · 其余原文锁定</Btn>}
-              {!!d.pendingStep && (
-                <Btn disabled={!!S.busy} click={manualMode}>
-                  结束本轮，转为手动
+              {!block && (
+                <Btn kind="primary" disabled={disabled} click={enterFinal}>
+                  直接进入定稿
                 </Btn>
               )}
             </div>
-          )}
-          {items.length > 0 && (
-            <select aria-label="筛选审核类型" value={cat} onChange={(e) => setCat(e.target.value)}>
-              <option value="全部">全部类别 · {items.length}</option>
-              {[...new Set(items.map((x) => x.category))].map((k: string) => (
-                <option key={k} value={k}>
-                  {k} · {items.filter((x) => x.category === k).length}
-                </option>
-              ))}
-            </select>
-          )}
-          {items
-            .filter((x) => cat === '全部' || !items.some((y) => y.category === cat) || x.category === cat)
-            .map((x) => (
-              <div key={x.key} className={'issue reviewItem' + (accepted.includes(x.key) ? ' chosen' : '')}>
-                <b>
-                  {tickets(d).find((t) => t.key === x.key)?.number || x.source} · {x.category} ·{' '}
-                  {x.fresh ? '新发现 · ' : ''}
-                  {x.severity || '建议'}
-                </b>{' '}
-                {x.message}
-                {x.quote && <blockquote>{x.quote}</blockquote>}
-                {x.basis && <small>依据 · {x.basis}</small>}
-                {x.source === 'AI' && (
-                  <small>
-                    {accepted.includes(x.key) ? '已采纳' : tickets(d).find((t) => t.key === x.key)?.status}
-                  </small>
-                )}
-                <div className="row wrap">
-                  {x.quote &&
-                    (d.body.indexOf(x.quote) < 0 ||
-                    d.body.indexOf(x.quote) !== d.body.lastIndexOf(x.quote) ? (
-                      <small>引文无法唯一匹配，请手动核对</small>
-                    ) : (
-                      <Btn kind="plain" click={() => locate(x.quote)}>
-                        定位原文
-                      </Btn>
-                    ))}
-                  <Btn kind="plain" disabled={disabled} click={() => toggle(x.key)}>
-                    {accepted.includes(x.key) ? '撤销采纳' : '采纳'}
-                  </Btn>
-                  <Btn kind="plain" disabled={disabled} click={() => setDecision(x.key, '作者忽略')}>
-                    忽略
-                  </Btn>
-                </div>
-              </div>
-            ))}
-          <div className="row wrap">
-            <Btn kind="plain" click={() => preview('review')}>
-              手动交接
-            </Btn>
-            <Btn kind="plain" click={() => modal('materials')}>
-              参考资料
-            </Btn>
           </div>
-        </div>
-        <div className="finalBar reviewBar">
-          {S.live ? (
-            <div className="blockLine readyLine">{S.busy} · 可在本章进度查看结果</div>
-          ) : !d.auto && !d.pendingStep && (d.authorInput?.text?.trim() || pendingAuthor(d).length) ? (
-            <div className="blockLine">
-              作者意见需单独或合并执行
-              <Btn kind="plain" click={() => jump('authorDesk')}>
-                查看作者意见
-              </Btn>
-            </div>
-          ) : unhandled || d.auto || d.pendingStep ? (
-            <div className="blockLine">
-              {unhandled ? '请执行已采纳意见，或清空选择' : '请继续本轮任务，或转为手动'}
-              <Btn kind="plain" click={() => jump('reviewCheck')}>
-                处理意见
-              </Btn>
-            </div>
-          ) : (
-            <div className="blockLine readyLine">
-              {items.length
-                ? '尚有 ' + items.length + ' 条意见，确认保留原文也可前往定稿'
-                : '核对完正文后，前往定稿页确认总览变化'}
-            </div>
-          )}
-          <div className="fix">
-            <Btn
-              disabled={disabled || unhandled || !d.body.trim() || !online('review')}
-              click={pipeline}
-              title={'最多 ' + maxCalls() + ' 次模型请求，可能修改正文'}
-            >
-              自动审核与修订
-            </Btn>
-            <Btn
-              kind="primary"
-              disabled={disabled || unhandled || !d.body.trim()}
-              click={() => submit(true)}
-            >
-              前往定稿 <ArrowRight />
-            </Btn>
-          </div>
-        </div>
-      </aside>
+        </aside>
+      )}
     </div>
   )
 }
+
 function FinalChecks() {
   const b = S.b,
     d = b.draft
   const blocked = finishBlock(d),
     unhandled = !!d.accepted?.length,
-    disabled = !!S.busy || !!d.pendingStep || !!d.auto
+    disabled = !!S.busy || !!interruptedStep(d)
   const jump = () => {
     set({ inspect: false })
     requestAnimationFrame(() => document.querySelector('.finalChecks>.stack')?.scrollTo(0, 0))
@@ -1717,97 +1639,105 @@ function FinalChecks() {
         </button>
       </div>
       <div className="stack">
-        {S.inspect && (
+        {S.inspect ? (
           <>
             <FlowPanel />
-            <Btn click={jump}>查看定稿核对</Btn>
+            <Btn click={jump}>返回定稿核对</Btn>
+          </>
+        ) : (
+          <>
+            <CheckList />
+            {severe > 0 && <div className="warning">仍有 {severe} 条严重意见，请先回审核页核对。</div>}
+            {d.stale && (
+              <div className="warning">
+                正文或总览资料已变动，已保留原摘要与待核对项。核对无误后请重新提取或点底部确认按钮。
+              </div>
+            )}
+            <Rule
+              right={
+                <div className="row wrap">
+                  <Btn
+                    disabled={disabled || unhandled || !d.body.trim() || !online('plan')}
+                    click={() => task('changes')}
+                  >
+                    <Sparkles />
+                    提取更新
+                  </Btn>
+                  {d.changesKey && (
+                    <Btn
+                      kind="plain"
+                      disabled={disabled || unhandled}
+                      click={() => task('changes', '', undefined, true)}
+                    >
+                      重新提取
+                    </Btn>
+                  )}
+                </div>
+              }
+            >
+              情节摘要与总览更新
+            </Rule>
+            <small>
+              已接受 {applied(d).filter((x) => !needsDecision(d, x)).length} 项 · 待核对{' '}
+              {d.changes.filter((x) => needsDecision(d, x)).length} 项 · 拒绝{' '}
+              {d.changes.length - applied(d).length} 项。确认定稿后写入总览并生成书库快照。
+            </small>
+            <label>本章情节摘要 *</label>
+            <textarea
+              rows={4}
+              readOnly={!!S.live}
+              placeholder="记录已发生的事件和重要变化…"
+              value={d.summary}
+              onChange={(e) => patchDraft({ summary: e.target.value }, false)}
+            />
+            <ChangeGroups onEdit={(card, i) => modal('change', { card, i })} />
+            <div className="row wrap">
+              <Btn disabled={!!S.busy} click={() => modal('change', { card: blank('人物'), i: -1 })}>
+                <Plus />
+                新增更新
+              </Btn>
+              <select
+                className="grow"
+                value=""
+                disabled={!!S.live}
+                onChange={(e) => {
+                  const c = b.cards.find((x) => x.id === e.target.value)
+                  if (c) {
+                    const i = d.changes.findIndex((x) => x.id === c.id)
+                    modal('change', { card: i >= 0 ? d.changes[i] : c, i })
+                  }
+                }}
+              >
+                <option value="">更新已有总览条目…</option>
+                {b.cards.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.group} · {c.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {!applied(d).length && (
+              <label className="row">
+                <input
+                  type="checkbox"
+                  disabled={!!S.live}
+                  checked={!!d.noChanges}
+                  onChange={(e) => patchDraft({ noChanges: e.target.checked }, false)}
+                />
+                确认本章无总览更新
+              </label>
+            )}
+            <label>下章思路（可选）</label>
+            <textarea
+              rows={3}
+              readOnly={!!S.live}
+              placeholder="衔接下一章的剧情方向、待解悬念…"
+              value={d.next}
+              onChange={(e) => patchDraft({ next: e.target.value }, false)}
+            />
+            <LedgerDesk disabled={disabled || unhandled} onEdit={(card, i) => modal('change', { card, i })} />
           </>
         )}
-        <CheckList />
-        <LedgerDesk disabled={disabled || unhandled} onEdit={(card, i) => modal('change', { card, i })} />
-        <Continuity />
-        {severe > 0 && <div className="warning">仍有 {severe} 条严重意见，请在审核页核对。</div>}
-        {d.stale && <div className="warning">正文或资料已变动，核对摘要和变化后再确认。</div>}
-        <div id="finalCheck" className="finalCheck">
-          <b>定稿核对 · 第 {d.n} 章</b>
-          <div>
-            已接受 {applied(d).filter((x) => !needsDecision(d, x)).length} 项，待核对{' '}
-            {d.changes.filter((x) => needsDecision(d, x)).length} 项，拒绝{' '}
-            {d.changes.length - applied(d).length} 项。定稿后保存快照。
-          </div>
-          <small>可手填。提取变化优先复用相同任务，重新提取会保留旧版本。</small>
-        </div>
-        <Rule
-          right={
-            <Btn disabled={disabled || unhandled || !d.body.trim()} click={() => task('changes')}>
-              <Sparkles />
-              提取变化
-            </Btn>
-          }
-        >
-          待更新总览
-        </Rule>
-        {d.changesKey && (
-          <Btn
-            kind="plain"
-            disabled={disabled || unhandled}
-            click={() => task('changes', '', undefined, true)}
-          >
-            重新提取 · 1 次
-          </Btn>
-        )}
-        <label>本章情节摘要 *</label>
-        <textarea
-          rows={4}
-          readOnly={!!S.live}
-          placeholder="记录已发生的事件和重要变化…"
-          value={d.summary}
-          onChange={(e) => patchDraft({ summary: e.target.value }, false)}
-        />
-        <ChangeGroups onEdit={(card, i) => modal('change', { card, i })} />
-        <div className="row wrap">
-          <Btn click={() => modal('change', { card: blank('人物'), i: -1 })}>
-            <Plus />
-            新增变化
-          </Btn>
-          <select
-            className="grow"
-            value=""
-            disabled={!!S.live}
-            onChange={(e) => {
-              const c = b.cards.find((x) => x.id === e.target.value)
-              if (c) {
-                const i = d.changes.findIndex((x) => x.id === c.id)
-                modal('change', { card: i >= 0 ? d.changes[i] : c, i })
-              }
-            }}
-          >
-            <option value="">更新已有记录…</option>
-            {b.cards.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.group} · {c.title}
-              </option>
-            ))}
-          </select>
-        </div>
-        {!applied(d).length && (
-          <label className="row">
-            <input
-              type="checkbox"
-              disabled={!!S.live}
-              checked={!!d.noChanges}
-              onChange={(e) => patchDraft({ noChanges: e.target.checked }, false)}
-            />
-            确认本章无总览变化
-          </label>
-        )}
-        <label>给下一章的创作思路</label>
-        <textarea
-          rows={3}
-          readOnly={!!S.live}
-          value={d.next}
-          onChange={(e) => patchDraft({ next: e.target.value }, false)}
-        />
       </div>
       <div className="finalBar">
         {S.live ? (
@@ -1815,7 +1745,7 @@ function FinalChecks() {
         ) : blocked ? (
           <div className="blockLine">
             <span>{blocked}</span>
-            {blocked.includes('台账补查') ? (
+            {blocked.includes('补查') ? (
               <Btn kind="plain" click={() => document.getElementById('ledgerDesk')?.scrollIntoView()}>
                 查看补查
               </Btn>
@@ -1833,11 +1763,11 @@ function FinalChecks() {
                   )
                 }}
               >
-                处理变化
+                处理更新
               </Btn>
-            ) : d.auto ? (
-              <Btn kind="plain" disabled={!!S.busy} click={pipeline}>
-                继续{autoLabel(d)}
+            ) : interruptedStep(d) ? (
+              <Btn kind="plain" click={() => set({ inspect: true })}>
+                查看进度
               </Btn>
             ) : d.pendingStep || unhandled ? (
               <Btn kind="plain" click={() => go('review')}>
@@ -1859,7 +1789,7 @@ function FinalChecks() {
           </div>
         ) : (
           <div className="blockLine readyLine">
-            第 {d.n} 章 · 待确认 · {applied(d).length ? applied(d).length + ' 项总览变化' : '无总览变化'}
+            第 {d.n} 章 · 就绪 · {applied(d).length ? applied(d).length + ' 项总览更新' : '无总览更新'}
           </div>
         )}
         <div className="fix">
@@ -1887,17 +1817,17 @@ function Versions() {
           <div className="row">
             <Btn click={() => call('folder')}>
               <Folder />
-              作品目录
+              打开作品目录
             </Btn>
             <Btn
               kind="primary"
               click={async () => {
                 await flush()
-                if (await call('export')) toast('已导出完整作品')
+                if (await call('export')) toast('已导出完整备份包（ZIP）')
               }}
             >
               <Download />
-              导出 ZIP
+              导出备份包（ZIP）
             </Btn>
           </div>
         }
@@ -1906,9 +1836,9 @@ function Versions() {
         历史与备份
       </Rule>
       <div className="panel">
-        <h3>本地快照</h3>
+        <h3>书库快照</h3>
         <p className="muted">
-          每章定稿后自动保存。回滚会归档后续章节，恢复所选版本的总览。完整恢复可在书架导入 ZIP。
+          每章定稿后自动保存全书里程碑快照。回滚会将后续章节移入只读归档并恢复当时的总览。跨设备迁移请导出完整备份包（ZIP），在书架导入恢复。
         </p>
         {b.versions.map((v) => (
           <div key={v.id} className="chapterRow">
@@ -1918,7 +1848,7 @@ function Versions() {
             </b>
             <Btn kind="plain push" click={() => modal('rollback', { v })}>
               <RotateCcw />
-              回滚
+              回滚到此快照
             </Btn>
           </div>
         ))}
@@ -1930,23 +1860,23 @@ function Versions() {
               set({ lock: true })
               try {
                 const result = await verify()
-                toast(result.backupRepaired ? '已重建并核验快照' : '快照与当前定稿一致')
+                toast(result.backupRepaired ? '已重建并核验书库快照' : '书库快照与当前定稿一致')
               } finally {
                 set({ lock: false })
               }
             }}
           >
-            {b.backed ? '核验本地快照' : '核验并恢复快照'}
+            {b.backed ? '核验书库快照' : '核验并恢复书库快照'}
           </Btn>
           <small>
             {b.backed
-              ? '可检查恢复清单、作品版本及定稿内容。'
-              : '快照缺失或无法核验。重建前会保留已有的异常文件。'}
+              ? '检查恢复清单、作品版本及全部已定稿正文与摘要。'
+              : '快照缺失或无法核验。重建前会自动保留已有异常文件。'}
           </small>
         </div>
       </div>
       <div className="panel">
-        <Rule right={<input placeholder="筛选文件" value={filter} onChange={(e) => F(e.target.value)} />}>
+        <Rule right={<input placeholder="筛选归档文件" value={filter} onChange={(e) => F(e.target.value)} />}>
           <Archive />
           只读归档
         </Rule>
@@ -1977,26 +1907,16 @@ function Versions() {
   )
 }
 
-const effortNames = {
-  none: '关闭',
-  minimal: '极简',
-  low: '低',
-  medium: '中',
-  high: '高',
-  xhigh: '极高',
-  max: '最高',
-  ultra: '超高',
-  persistent: '持续',
-}
 function Receipt({ row: x }) {
   if (!x.requested) return <small>早期记录未记录模型</small>
   return (
     <div className="receipt">
       <div>
-        请求　{x.requested} · {x.requestedEffort}
+        请求　{x.requested} · {EFFORT_NAMES[x.requestedEffort] || x.requestedEffort}
       </div>
       <div>
-        {x.receipt || '未回传'}　{x.observed || '模型未知'} · {x.observedEffort || '档位未知'}
+        {x.receipt || '未回传'}　{x.observed || '模型未知'} ·{' '}
+        {x.observedEffort ? EFFORT_NAMES[x.observedEffort] || x.observedEffort : '思考等级未知'}
       </div>
     </div>
   )
@@ -2026,25 +1946,42 @@ function Settings() {
   const [lists, L] = useState<any>({}),
     [status, updateStatus] = useState<any>({}),
     [config, C] = useState<any>(null),
+    [savedSnapshot, setSavedSnapshot] = useState<string>(''),
     [failure, fail] = useState(''),
     [saving, savingNow] = useState(false),
+    [loc, setLoc] = useState<any>({}),
     b = S.b
+  const tab = S.settingsTab || 'ai'
+  const setTab = (t: string) => set({ settingsTab: t })
+
   useEffect(() => {
     let active = true
+    run('location')
+      .then((x) => active && setLoc(x))
+      .catch(() => {})
     call('settings')
       .then((data) => {
         if (!active || b.id !== S.b?.id) return
         set({ config: data.config, configVersion: data.version, detected: data.detected })
         L(data.choices)
         C(data.config)
+        setSavedSnapshot(JSON.stringify(data.config || {}))
+        setSettingsDirty(false)
       })
       .catch((e) => {
         if (active) fail(e.message)
       })
     return () => {
       active = false
+      saveSettingsAction = null
     }
   }, [b.id])
+
+  const dirty = !!config && savedSnapshot !== '' && JSON.stringify(config) !== savedSnapshot
+  useEffect(() => {
+    setSettingsDirty(dirty)
+  }, [dirty])
+
   const fetchList = async (type, exe, key) => {
     if (status[key]?.loading) return
     const mark = (value) => updateStatus((old) => ({ ...old, [key]: value }))
@@ -2069,20 +2006,30 @@ function Settings() {
   useEffect(() => {
     refreshUsage()
   }, [S.b.id, S.busy])
+
+  const save = async () => {
+    if (!config) return
+    savingNow(true)
+    try {
+      await flush()
+      const fresh = await saveConfig(config)
+      C(fresh)
+      setSavedSnapshot(JSON.stringify(fresh || {}))
+      setSettingsDirty(false)
+    } finally {
+      savingNow(false)
+    }
+  }
+  saveSettingsAction = save
+
   if (!config) return <main className="content">{failure || '读取本书设置…'}</main>
   function patch(r, p) {
     C((old) => ({ ...old, [r]: { ...old[r], ...p } }))
   }
   const n = config.notion || {}
-  const save = async () => {
-    savingNow(true)
-    try {
-      await flush()
-      C(await saveConfig(config))
-    } finally {
-      savingNow(false)
-    }
-  }
+  const limits = effectiveLimits(b)
+  const updateLimits = (p) => edit({ limits: { ...limits, ...p } })
+
   const test = async (r) => {
     if (S.busy) return
     await save()
@@ -2092,6 +2039,13 @@ function Settings() {
       toast('收到回复 · ' + reply.slice(0, 75))
     } finally {
       set({ busy: '' })
+    }
+  }
+  const switchLibrary = async (reset) => {
+    await flush()
+    if (await run('switch', { reset })) {
+      set({ books: await run('list'), b: null, page: 'shelf', settingsDirty: false })
+      setLoc(await run('location'))
     }
   }
   const secret = (r, c) => (
@@ -2109,401 +2063,606 @@ function Settings() {
       </Btn>
     </div>
   )
+  const needsSaveBar = tab === 'ai' || tab === 'sync'
   return (
     <main className="content stack">
       <Rule
         right={
-          <button
-            type="button"
-            id="saveConnections"
-            className="btn primary"
-            disabled={saving || !!S.busy || !!S.lock}
-            onClick={guard(save)}
-          >
-            保存连接设置
-          </button>
+          needsSaveBar ? (
+            <div className="row">
+              {dirty && (
+                <Btn
+                  kind="plain"
+                  disabled={saving}
+                  click={() => {
+                    C(JSON.parse(savedSnapshot))
+                    setSettingsDirty(false)
+                  }}
+                >
+                  放弃更改
+                </Btn>
+              )}
+              <button
+                type="button"
+                id="saveConnections"
+                className="btn primary"
+                disabled={saving || !!S.busy || !!S.lock}
+                onClick={guard(save)}
+              >
+                {dirty ? '保存连接设置 *' : '保存连接设置'}
+              </button>
+            </div>
+          ) : (
+            <small>{tab === 'rules' ? '本书设置 · 自动保存' : '本机偏好 · 即时生效'}</small>
+          )
         }
       >
-        AI 与同步
+        <Settings2 />
+        设置
       </Rule>
-      <div className="row wrap">
-        <Follow />
-        <small>本机偏好 · 工具开始审稿时切换到审核页，主动离开后不跟随</small>
-      </div>
-      <div className="warning">
-        直接选择模型和思考等级，按 Ctrl + S
-        保存到本书。保存无需联网，不消耗推理额度。读取列表可选，实际调用前会核对所选模型。测试连接会消耗额度。仅选择可信程序，工具可能访问本机资源并将内容发往云端。启动参数与会话配置无法证明云端底层模型。
-      </div>
-      <div className="connections">
-        {Object.entries(roles).map(([r, name]) => {
-          const c = config[r] || {},
-            type = c.type || 'off',
-            api = ['chat', 'responses'].includes(type),
-            key = type + '|' + (c.exe || S.detected[type] || ''),
-            entry = lists[key],
-            state = status[key] || {},
-            list = entry?.rows || presets[type] || [],
-            selected = list.find((x) => x.id === c.model),
-            available = api
-              ? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-              : selected?.efforts || [],
-            last = usage.findLast((x) => x.role === r && x.type === type)
-          return (
-            <section className="panel stack compact" key={r}>
-              <h3>
-                <Sparkles />
-                {name} AI
-              </h3>
-              <select
-                value={type}
-                onChange={(e) =>
-                  patch(r, {
-                    type: e.target.value,
-                    exe: '',
-                    key: '',
-                    clear: true,
-                    model: '',
-                    effort: '',
-                    requireReceipt: false,
-                    url: '',
-                  })
-                }
-              >
-                <option value="off">手动模式</option>
-                <option value="codex">Codex</option>
-                <option value="agy">Antigravity CLI</option>
-                <option value="dsh">DeepSeek Harness</option>
-                <option value="chat">Chat Completions API</option>
-                <option value="responses">Responses API</option>
-              </select>
-              {type !== 'off' && (
-                <>
-                  {api ? (
-                    field(
-                      '服务地址',
-                      c.url,
-                      (url) => patch(r, { url, key: '', clear: true }),
-                      'https://…/v1',
-                    )
-                  ) : (
-                    <>
-                      <details>
-                        <summary>
-                          {c.exe || S.detected[type] ? '本机程序路径与选择' : '未找到程序，点击选择'}
-                        </summary>
-                        <small className="pre">{c.exe || S.detected[type] || '未发现命令行工具'}</small>
-                        <Btn
-                          click={async () => {
-                            const exe = await run('exe')
-                            if (exe)
-                              patch(r, {
-                                exe,
-                                model: '',
-                                effort: '',
-                                requireReceipt: false,
-                                key: '',
-                                clear: true,
-                              })
-                          }}
-                        >
-                          选择官方程序
-                        </Btn>
-                      </details>
-                    </>
-                  )}
-                  {api ? (
-                    field('模型 ID', c.model, (model) => patch(r, { model, effort: '' }), '服务商模型 ID')
-                  ) : type === 'dsh' ? (
-                    <small>使用官方 headless 配置。墨序无法确认桌面端的模型与档位。</small>
-                  ) : (
-                    <>
-                      <Btn disabled={state.loading || !!S.busy} click={() => fetchList(type, c.exe, key)}>
-                        {state.loading ? '读取中…' : entry ? '刷新模型列表' : '读取可用模型'}
-                      </Btn>
-                      <small role="status">
-                        {state.loading
-                          ? '最多等待 12 秒，期间可以选择和保存。'
-                          : state.message
-                            ? state.message + '。仍可选择和保存。'
-                            : ''}
-                        {entry
-                          ? (state.fresh ? '本次读取' : '本地缓存') +
-                            ' · ' +
-                            date(entry.stamp) +
-                            ' · ' +
-                            list.length +
-                            ' 个模型' +
-                            (entry.temporary ? '（仅本页可用）' : '')
-                          : '常用选项 · 尚未向工具核验'}
-                      </small>
-                      <label className="field">
-                        模型
-                        <select
-                          aria-label={name + '模型'}
-                          value={c.model || ''}
-                          onChange={(e) => {
-                            const m = list.find((x) => x.id === e.target.value)
-                            patch(r, {
-                              model: e.target.value,
-                              effort:
-                                m?.defaultEffort ||
-                                (type === 'agy' && m?.efforts.includes('medium')
-                                  ? 'medium'
-                                  : m?.efforts[0]) ||
-                                '',
-                              requireReceipt: !!m,
-                            })
-                          }}
-                        >
-                          <option value="">工具默认 · 未指定</option>
-                          {c.model && !selected && (
-                            <option value={c.model}>
-                              {c.model} · {entry ? '不在列表' : '已保存'}
-                            </option>
-                          )}
-                          {list.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.name}
-                              {m.isDefault ? ' · 默认' : ''}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </>
-                  )}
-                  {type !== 'dsh' && (
-                    <>
-                      <label className="field">
-                        思考等级
-                        <select
-                          aria-label={name + '思考等级'}
-                          value={c.effort || ''}
-                          disabled={!c.model || !available.length}
-                          onChange={(e) => patch(r, { effort: e.target.value })}
-                        >
-                          {(!available.length || api || type !== 'agy') && (
-                            <option value="">工具默认</option>
-                          )}
-                          {c.effort && !available.includes(c.effort) && (
-                            <option value={c.effort}>{c.effort} · 已保存</option>
-                          )}
-                          {available.map((v) => (
-                            <option value={v} key={v}>
-                              {effortNames[v] || v} · {v}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      {c.model && (
-                        <small className="modelId">
-                          {entry &&
-                            (!selected || (c.effort && !available.includes(c.effort))) &&
-                            '当前列表缺少所选模型或档位，请核对。'}
-                          {selected?.variants?.[c.effort] || c.model}
-                          {type !== 'agy' && c.effort ? ' · ' + c.effort : ''}
-                        </small>
-                      )}
-                      {api && (
-                        <label className="row">
-                          <input
-                            type="checkbox"
-                            checked={!!c.stream}
-                            onChange={(e) => patch(r, { stream: e.target.checked })}
-                          />
-                          启用流式输出（需接口支持 SSE）
-                        </label>
-                      )}
-                      {api && (
-                        <small>
-                          请按提供商文档选择档位。接口不支持时请保留默认。模型别名与返回 ID 不符时会停止。
-                        </small>
-                      )}
-                      {c.model && (
-                        <label className="row checkReceipt">
-                          <input
-                            type="checkbox"
-                            checked={!!c.requireReceipt}
-                            onChange={(e) => patch(r, { requireReceipt: e.target.checked })}
-                          />
-                          缺少所选参数回执时停止
-                        </label>
-                      )}
-                    </>
-                  )}
-                  {(api || type === 'dsh') && secret(r, c)}
-                  <textarea
-                    rows={4}
-                    placeholder="此角色专用指令"
-                    value={c.prompt || ''}
-                    onChange={(e) => patch(r, { prompt: e.target.value })}
-                  />
-                  <Btn disabled={saving || !!S.busy} click={() => test(r)}>
-                    保存并测试连接
-                  </Btn>
-                  {last && (
-                    <div className="routeBox">
-                      <b>最近一次 · {last.ok ? '已完成' : '未完成'}</b>　{date(last.stamp)}
-                      <Receipt row={last} />
-                    </div>
-                  )}
-                </>
-              )}
-            </section>
-          )
-        })}
-      </div>
-      <section className="panel stack compact">
-        <Rule
-          right={
-            <Btn kind="plain" click={refreshUsage}>
-              刷新
-            </Btn>
-          }
-        >
-          本书 AI 用量
-        </Rule>
-        <small>
-          最近 200 次调用。单位为
-          token，缺失项显示“—”。不同服务统计口径不同，缓存与推理不宜重复相加。账户额度以官方数据为准。
-        </small>
-        {!usage.length ? (
-          <span>暂无调用</span>
-        ) : (
-          <div className="row wrap">
-            <select
-              aria-label="按章节查看用量"
-              value={chapter}
-              onChange={(e) => selectChapter(e.target.value)}
-            >
-              <option value="">全部记录</option>
-              {[...new Set(usage.filter((x) => x.action !== '测试').map((x) => x.n))]
-                .sort((a, b) => b - a)
-                .map((n) => (
-                  <option key={n} value={n}>
-                    第 {n} 章
-                  </option>
-                ))}
-            </select>
-            <b>
-              {shown.length} 次请求 · {Math.round(shown.reduce((n, x) => n + (x.ms || 0), 0) / 1000)} 秒
-            </b>
-            <small>
-              已报告{' '}
-              {shown
-                .reduce((s, x) => s + (x.total ?? (x.input || 0) + (x.output || 0)), 0)
-                .toLocaleString()}{' '}
-              token · {shown.filter((x) => !x.ok).length} 次未完成
-            </small>
-          </div>
-        )}
-        {['agy', 'codex', 'dsh', 'chat', 'responses'].map((type) => {
-          const rows = shown.filter((x) => x.type === type)
-          if (!rows.length) return null
-          const sum = (k) =>
-            rows.some((z) => z[k] != null)
-              ? rows.reduce((s, r) => s + (r[k] || 0), 0).toLocaleString()
-              : '—'
-          return (
-            <details key={type}>
-              <summary>
-                {{ agy: 'Antigravity', codex: 'Codex', dsh: 'DSH' }[type] || type}　{rows.length} 次　输入{' '}
-                {sum('input')}　输出 {sum('output')}　缓存 {sum('cached')}　推理 {sum('thinking')}
-              </summary>
-              {rows
-                .slice()
-                .reverse()
-                .map((x, i) => (
-                  <div className="chapterRow wrap" key={i}>
-                    <span>{date(x.stamp)}</span>
-                    <Receipt row={x} />
-                    <b>{x.action === '测试' ? '测试' : '第' + x.n + '章 · ' + x.action}</b>
-                    <span>
-                      {x.ok ? '完成' : '未完成'} · {(x.ms / 1000).toFixed(1)} 秒
-                    </span>
-                    <span>
-                      输入 {x.input ?? '—'}　输出 {x.output ?? '—'}　缓存 {x.cached ?? '—'}　推理{' '}
-                      {x.thinking ?? '—'}
-                    </span>
-                  </div>
-                ))}
-            </details>
-          )
-        })}
-      </section>
-      <section className="panel stack compact">
-        <h3>
-          <SlidersHorizontal />
-          本书写作规则 · 自动保存
-        </h3>
-        <BudgetPanel />
-        <div className="row wrap">
-          {[
-            ['min', '最低字数'],
-            ['max', '最高字数'],
-            ['rounds', '自动修订轮数（0–2）'],
-          ].map(([key, label]) => (
-            <label key={key} className="field">
-              {label}
-              <input
-                type="number"
-                min="0"
-                max={key === 'rounds' ? 2 : 100000}
-                value={key === 'rounds' ? b.rounds : b.limits[key]}
-                onChange={(e) =>
-                  edit(
-                    key === 'rounds'
-                      ? { rounds: Math.min(2, Math.max(0, Math.floor(+e.target.value))) }
-                      : { limits: { ...b.limits, [key]: Math.max(0, +e.target.value) } },
-                  )
-                }
-              />
-            </label>
-          ))}
-        </div>
-        {field('提醒词，用逗号分开', b.limits.ban, (ban) => edit({ limits: { ...b.limits, ban } }))}
-        <Btn click={() => modal('materials')}>配置 AI 参考资料</Btn>
-      </section>
-      <section className="panel stack compact">
-        <Rule>
-          <Cloud />
-          Notion · 可选
-        </Rule>
-        <label className="tick">
-          <input
-            type="checkbox"
-            checked={!!n.enabled}
-            onChange={(e) => patch('notion', { enabled: e.target.checked })}
-          />
-          将此后定稿的正文、摘要和本章变更写入指定父页面，每个版本独立建页。
-        </label>
-        {n.enabled && (
-          <>
-            {field('父页面链接或 ID', n.target, (target) => patch('notion', { target }))}
-            {secret('notion', n)}
-          </>
-        )}
-        {b.pending.map((x) => (
-          <small key={x.version}>
-            第 {x.n} 章 · {x.error}
-          </small>
+      <div className="tabs settingsTabs">
+        {[
+          ['ai', 'AI 连接', Sparkles],
+          ['rules', '写作规则', SlidersHorizontal],
+          ['prefs', '外观与偏好', Palette],
+          ['sync', '同步与数据', Database],
+        ].map(([id, label, I]: any) => (
+          <button key={id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>
+            <I />
+            {label}
+          </button>
         ))}
-        <div className="row">
+      </div>
+      {dirty && (
+        <div className="warning row between wrap">
+          <span>AI 或 Notion 连接有未保存的更改，离开设置页前请按 Ctrl + S 或点击「保存连接设置」。</span>
           <Btn kind="primary" disabled={saving || !!S.busy} click={save}>
-            保存连接设置
+            立即保存
           </Btn>
-          {n.enabled && b.pending.length > 0 && (
-            <Btn
-              click={async () => {
-                await save()
-                await call('sync')
-                toast('同步完成')
-              }}
-            >
-              重试待同步项目
-            </Btn>
-          )}
         </div>
-      </section>
+      )}
+      {tab === 'ai' && (
+        <>
+          <div className="flowNote">
+            按作品独立保存模型与思考等级。保存无需联网、不消耗额度；实际调用前会核对所选模型，测试连接会消耗少量额度。仅选择可信本机程序。
+          </div>
+          <div className="connections">
+            {Object.entries(roles).map(([r, name]) => {
+              const c = config[r] || {},
+                type = c.type || 'off',
+                api = ['chat', 'responses'].includes(type),
+                key = type + '|' + (c.exe || S.detected[type] || ''),
+                entry = lists[key],
+                state = status[key] || {},
+                list = entry?.rows || presets[type] || [],
+                selected = list.find((x) => x.id === c.model),
+                available = api
+                  ? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+                  : selected?.efforts || [],
+                last = usage.findLast((x) => x.role === r && x.type === type)
+              return (
+                <section className="panel stack compact" key={r}>
+                  <h3>
+                    <Sparkles />
+                    {ROLE_NAMES[r] || name + ' AI'}
+                  </h3>
+                  <select
+                    aria-label={name + '服务类型'}
+                    value={type}
+                    onChange={(e) =>
+                      patch(r, {
+                        type: e.target.value,
+                        exe: '',
+                        key: '',
+                        clear: true,
+                        model: '',
+                        effort: '',
+                        requireReceipt: false,
+                        url: '',
+                      })
+                    }
+                  >
+                    <option value="off">手动模式</option>
+                    <option value="codex">Codex</option>
+                    <option value="agy">Antigravity</option>
+                    <option value="dsh">DeepSeek Harness</option>
+                    <option value="chat">Chat API（Chat Completions）</option>
+                    <option value="responses">Responses API</option>
+                  </select>
+                  {type !== 'off' && (
+                    <>
+                      {api ? (
+                        field('服务地址', c.url, (url) => patch(r, { url, key: '', clear: true }), 'https://…/v1')
+                      ) : (
+                        <details>
+                          <summary>
+                            {c.exe || S.detected[type] ? '本机程序路径与选择' : '未找到程序，点击选择'}
+                          </summary>
+                          <small className="pre">{c.exe || S.detected[type] || '未发现命令行工具'}</small>
+                          <Btn
+                            click={async () => {
+                              const exe = await run('exe')
+                              if (exe)
+                                patch(r, {
+                                  exe,
+                                  model: '',
+                                  effort: '',
+                                  requireReceipt: false,
+                                  key: '',
+                                  clear: true,
+                                })
+                            }}
+                          >
+                            选择官方程序
+                          </Btn>
+                        </details>
+                      )}
+                      {api ? (
+                        field('模型 ID', c.model, (model) => patch(r, { model, effort: '' }), '服务商模型 ID')
+                      ) : type === 'dsh' ? (
+                        <small>使用官方 headless 配置。墨序无法确认桌面端的模型与思考等级。</small>
+                      ) : (
+                        <>
+                          <Btn disabled={state.loading || !!S.busy} click={() => fetchList(type, c.exe, key)}>
+                            {state.loading ? '读取中…' : entry ? '刷新模型列表' : '读取可用模型'}
+                          </Btn>
+                          <small role="status">
+                            {state.loading
+                              ? '最多等待 12 秒，期间可以选择和保存。'
+                              : state.message
+                                ? state.message + '。仍可选择和保存。'
+                                : ''}
+                            {entry
+                              ? (state.fresh ? '本次读取' : '本地缓存') +
+                                ' · ' +
+                                date(entry.stamp) +
+                                ' · ' +
+                                list.length +
+                                ' 个模型' +
+                                (entry.temporary ? '（仅本页可用）' : '')
+                              : '常用选项 · 尚未向工具核验'}
+                          </small>
+                          <label className="field">
+                            模型
+                            <select
+                              aria-label={name + '模型'}
+                              value={c.model || ''}
+                              onChange={(e) => {
+                                const m = list.find((x) => x.id === e.target.value)
+                                patch(r, {
+                                  model: e.target.value,
+                                  effort:
+                                    m?.defaultEffort ||
+                                    (type === 'agy' && m?.efforts.includes('medium')
+                                      ? 'medium'
+                                      : m?.efforts[0]) ||
+                                    '',
+                                  requireReceipt: !!m,
+                                })
+                              }}
+                            >
+                              <option value="">工具默认 · 未指定</option>
+                              {c.model && !selected && (
+                                <option value={c.model}>
+                                  {c.model} · {entry ? '不在列表' : '已保存'}
+                                </option>
+                              )}
+                              {list.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.name}
+                                  {m.isDefault ? ' · 默认' : ''}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </>
+                      )}
+                      {type !== 'dsh' && (
+                        <>
+                          <label className="field">
+                            思考等级
+                            <select
+                              aria-label={name + '思考等级'}
+                              value={c.effort || ''}
+                              disabled={!c.model || !available.length}
+                              onChange={(e) => patch(r, { effort: e.target.value })}
+                            >
+                              {(!available.length || api || type !== 'agy') && <option value="">工具默认</option>}
+                              {c.effort && !available.includes(c.effort) && (
+                                <option value={c.effort}>{c.effort} · 已保存</option>
+                              )}
+                              {available.map((v) => (
+                                <option value={v} key={v}>
+                                  {EFFORT_NAMES[v] || v} · {v}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          {c.model && (
+                            <small className="modelId">
+                              {entry &&
+                                (!selected || (c.effort && !available.includes(c.effort))) &&
+                                '当前列表缺少所选模型或思考等级，请核对。'}
+                              {selected?.variants?.[c.effort] || c.model}
+                              {type !== 'agy' && c.effort ? ' · ' + c.effort : ''}
+                            </small>
+                          )}
+                          {api && (
+                            <label className="row">
+                              <input
+                                type="checkbox"
+                                checked={!!c.stream}
+                                onChange={(e) => patch(r, { stream: e.target.checked })}
+                              />
+                              启用流式输出（需接口支持 SSE）
+                            </label>
+                          )}
+                          {api && (
+                            <small>
+                              请按提供商文档选择思考等级。接口不支持时请保留默认。模型别名与返回 ID 不符时会停止。
+                            </small>
+                          )}
+                          {c.model && (
+                            <label className="row checkReceipt">
+                              <input
+                                type="checkbox"
+                                checked={!!c.requireReceipt}
+                                onChange={(e) => patch(r, { requireReceipt: e.target.checked })}
+                              />
+                              缺少所选参数回执时停止
+                            </label>
+                          )}
+                        </>
+                      )}
+                      {(api || type === 'dsh') && secret(r, c)}
+                      <textarea
+                        rows={4}
+                        placeholder="此角色专用指令"
+                        value={c.prompt || ''}
+                        onChange={(e) => patch(r, { prompt: e.target.value })}
+                      />
+                      <Btn disabled={saving || !!S.busy} click={() => test(r)}>
+                        保存并测试连接
+                      </Btn>
+                      {last && (
+                        <div className="routeBox">
+                          <b>最近一次 · {last.ok ? '已完成' : '未完成'}</b>　{date(last.stamp)}
+                          <Receipt row={last} />
+                        </div>
+                      )}
+                    </>
+                  )}
+                </section>
+              )
+            })}
+          </div>
+        </>
+      )}
+      {tab === 'rules' && (
+        <div className="stack">
+          <section className="panel stack compact">
+            <h3>
+              <BookOpen />
+              作品基础信息 · 自动保存
+            </h3>
+            <div className="settingsGrid2">
+              {field('作品书名', b.title, (title) => title.trim() && edit({ title: title.trimStart() }), '输入书名')}
+              {field('当前卷名', b.volume, (volume) => edit({ volume }), '例如：第一卷')}
+            </div>
+          </section>
+          <section className="panel stack compact">
+            <h3>
+              <SlidersHorizontal />
+              创作策略与请求预算 · 自动保存
+            </h3>
+            <BudgetPanel />
+          </section>
+          <section className="panel stack compact">
+            <h3>
+              <ShieldCheck />
+              字数、本地检查与参考选材 · 自动保存
+            </h3>
+            <div className="settingsGrid2">
+              <label className="field">
+                最低字数（0 表示不限）
+                <input
+                  type="number"
+                  min="0"
+                  max={100000}
+                  value={limits.min}
+                  onChange={(e) => updateLimits({ min: Math.max(0, +e.target.value) })}
+                />
+              </label>
+              <label className="field">
+                最高字数（0 表示不限）
+                <input
+                  type="number"
+                  min="0"
+                  max={100000}
+                  value={limits.max}
+                  onChange={(e) => updateLimits({ max: Math.max(0, +e.target.value) })}
+                />
+              </label>
+              <label className="field">
+                对话占比下限 %（0 表示不检查）
+                <input
+                  type="number"
+                  min="0"
+                  max={100}
+                  value={limits.dialogueMin}
+                  onChange={(e) => updateLimits({ dialogueMin: Math.min(100, Math.max(0, +e.target.value)) })}
+                />
+              </label>
+              <label className="field">
+                对话占比上限 %（0 表示不检查）
+                <input
+                  type="number"
+                  min="0"
+                  max={100}
+                  value={limits.dialogueMax}
+                  onChange={(e) => updateLimits({ dialogueMax: Math.min(100, Math.max(0, +e.target.value)) })}
+                />
+              </label>
+            </div>
+            {field('提醒词（用逗号分隔）', limits.ban, (ban) => updateLimits({ ban }))}
+            <div className="settingsGrid2">
+              <label className="field">
+                自动选材字数预算（字符）
+                <input
+                  type="number"
+                  min={2000}
+                  max={100000}
+                  step={1000}
+                  value={limits.contextBudget}
+                  onChange={(e) =>
+                    updateLimits({ contextBudget: Math.min(100000, Math.max(2000, +e.target.value || 19000)) })
+                  }
+                />
+              </label>
+              {field(
+                '允许出现的英文词白名单（逗号分隔）',
+                limits.englishWhitelist,
+                (englishWhitelist) => updateLimits({ englishWhitelist }),
+                '例如：LED, GENESIS',
+              )}
+            </div>
+            <div className="row wrap">
+              <label className="tick">
+                <input
+                  type="checkbox"
+                  checked={!!limits.singleTitle}
+                  onChange={(e) => updateLimits({ singleTitle: e.target.checked })}
+                />
+                检查章节标题单一意象（提醒含“与 / 和”的双意象标题）
+              </label>
+              <label className="tick">
+                <input
+                  type="checkbox"
+                  checked={!!limits.checkEnglish}
+                  onChange={(e) => updateLimits({ checkEnglish: e.target.checked })}
+                />
+                检查正文非白名单英文词
+              </label>
+            </div>
+            <div>
+              <Btn click={() => modal('materials')}>配置 AI 参考资料范围</Btn>
+            </div>
+          </section>
+        </div>
+      )}
+      {tab === 'prefs' && (
+        <div className="stack">
+          <section className="panel stack compact">
+            <h3>
+              <Palette />
+              外观与正文排版 · 本机即时生效
+            </h3>
+            <div className="row wrap">
+              <span>界面主题</span>
+              <Btn
+                kind={S.theme === 'light' ? 'primary' : ''}
+                click={() => set({ theme: (localStorage.theme = 'light') })}
+              >
+                <Sun />
+                浅色纸墨
+              </Btn>
+              <Btn
+                kind={S.theme === 'dark' ? 'primary' : ''}
+                click={() => set({ theme: (localStorage.theme = 'dark') })}
+              >
+                <Moon />
+                深色夜读
+              </Btn>
+            </div>
+            <div className="settingsGrid2">
+              <label className="field">
+                正文默认字号（{S.fontSize}px）
+                <div className="row">
+                  <Btn click={() => setTypography({ fontSize: S.fontSize - 1 })}>A−</Btn>
+                  <input
+                    type="range"
+                    min={14}
+                    max={30}
+                    className="grow"
+                    value={S.fontSize}
+                    onChange={(e) => setTypography({ fontSize: Number(e.target.value) })}
+                  />
+                  <Btn click={() => setTypography({ fontSize: S.fontSize + 1 })}>A+</Btn>
+                </div>
+              </label>
+              <label className="field">
+                正文行距
+                <select
+                  value={String(S.lineHeight)}
+                  onChange={(e) => setTypography({ lineHeight: Number(e.target.value) })}
+                >
+                  <option value="1.7">紧凑（1.7）</option>
+                  <option value="2">标准（2.0）</option>
+                  <option value="2.35">舒展（2.35）</option>
+                </select>
+              </label>
+            </div>
+            <label className="tick">
+              <input
+                type="checkbox"
+                checked={!!S.wide}
+                onChange={(e) => setTypography({ wide: e.target.checked })}
+              />
+              正文默认使用宽版纸面（在撰写、审核、修订、定稿与章节阅读页同步生效）
+            </label>
+          </section>
+          <section className="panel stack compact">
+            <h3>
+              <Activity />
+              任务行为 · 本机即时生效
+            </h3>
+            <div className="row wrap">
+              <Follow />
+              <small>启动审核或任务推进时自动切换到对应工作区；手动切离页面后不再强制跳转。</small>
+            </div>
+          </section>
+        </div>
+      )}
+      {tab === 'sync' && (
+        <div className="stack">
+          <section className="panel stack compact">
+            <Rule>
+              <Cloud />
+              Notion 同步 · 可选（需点击保存）
+            </Rule>
+            <label className="tick">
+              <input
+                type="checkbox"
+                checked={!!n.enabled}
+                onChange={(e) => patch('notion', { enabled: e.target.checked })}
+              />
+              将此后定稿的正文、摘要和本章更新写入指定父页面，每个版本独立建页。
+            </label>
+            {n.enabled && (
+              <>
+                {field('父页面链接或 ID', n.target, (target) => patch('notion', { target }))}
+                {secret('notion', n)}
+              </>
+            )}
+            {b.pending.map((x) => (
+              <small key={x.version}>
+                第 {x.n} 章 · {x.error}
+              </small>
+            ))}
+            {n.enabled && b.pending.length > 0 && (
+              <div className="row">
+                <Btn
+                  click={async () => {
+                    await save()
+                    await call('sync')
+                    toast('同步完成')
+                  }}
+                >
+                  重试待同步项目
+                </Btn>
+              </div>
+            )}
+          </section>
+          <section className="panel stack compact">
+            <Rule
+              right={
+                <Btn kind="plain" click={refreshUsage}>
+                  刷新
+                </Btn>
+              }
+            >
+              本书 AI 用量
+            </Rule>
+            <small>
+              最近 200 次调用，单位为 Token，缺失项显示“—”。不同服务统计口径不同，缓存与推理不宜重复相加，账户额度以官方为准。
+            </small>
+            {!usage.length ? (
+              <span>暂无调用记录</span>
+            ) : (
+              <div className="row wrap">
+                <select
+                  aria-label="按章节查看用量"
+                  value={chapter}
+                  onChange={(e) => selectChapter(e.target.value)}
+                >
+                  <option value="">全部记录</option>
+                  {[...new Set(usage.filter((x) => x.action !== '测试').map((x) => x.n))]
+                    .sort((a, b) => b - a)
+                    .map((n) => (
+                      <option key={n} value={n}>
+                        第 {n} 章
+                      </option>
+                    ))}
+                </select>
+                <b>
+                  {shown.length} 次请求 · {Math.round(shown.reduce((n, x) => n + (x.ms || 0), 0) / 1000)} 秒
+                </b>
+                <small>
+                  已报告{' '}
+                  {shown
+                    .reduce((s, x) => s + (x.total ?? (x.input || 0) + (x.output || 0)), 0)
+                    .toLocaleString()}{' '}
+                  Token · {shown.filter((x) => !x.ok).length} 次未完成
+                </small>
+              </div>
+            )}
+            {['agy', 'codex', 'dsh', 'chat', 'responses'].map((type) => {
+              const rows = shown.filter((x) => x.type === type)
+              if (!rows.length) return null
+              const sum = (k) =>
+                rows.some((z) => z[k] != null)
+                  ? rows.reduce((s, r) => s + (r[k] || 0), 0).toLocaleString()
+                  : '—'
+              return (
+                <details key={type}>
+                  <summary>
+                    {providerLabel(type)}　{rows.length} 次　输入 {sum('input')}　输出 {sum('output')}　缓存{' '}
+                    {sum('cached')}　推理 {sum('thinking')}
+                  </summary>
+                  {rows
+                    .slice()
+                    .reverse()
+                    .map((x, i) => (
+                      <div className="chapterRow wrap" key={i}>
+                        <span>{date(x.stamp)}</span>
+                        <Receipt row={x} />
+                        <b>{x.action === '测试' ? '测试' : '第' + x.n + '章 · ' + x.action}</b>
+                        <span>
+                          {x.ok ? '完成' : '未完成'} · {(x.ms / 1000).toFixed(1)} 秒
+                        </span>
+                        <span>
+                          输入 {x.input ?? '—'}　输出 {x.output ?? '—'}　缓存 {x.cached ?? '—'}　推理{' '}
+                          {x.thinking ?? '—'}
+                        </span>
+                      </div>
+                    ))}
+                </details>
+              )
+            })}
+          </section>
+          <section className="panel stack compact">
+            <h3>
+              <Folder />
+              本地书库位置
+            </h3>
+            <p className="pre">{loc.dir || '读取中…'}</p>
+            <small>切换书库不会移动原有作品文件。如需在两处书库间迁移作品，请先在「历史与备份」导出备份包（ZIP）。</small>
+            <div className="row wrap">
+              <Btn disabled={!!S.busy} click={() => switchLibrary(false)}>
+                选择书库位置
+              </Btn>
+              {loc.custom && (
+                <Btn disabled={!!S.busy} click={() => switchLibrary(true)}>
+                  返回默认书库
+                </Btn>
+              )}
+              <Btn kind="plain" click={() => call('folder')}>
+                打开当前作品目录
+              </Btn>
+            </div>
+          </section>
+        </div>
+      )}
     </main>
   )
 }
@@ -2713,6 +2872,7 @@ function Dialog() {
           <Btn
             disabled={!value.trim()}
             click={() => {
+              if (S.busy || S.b.draft?.proposal) return toast('请先完成当前任务或选择稿件')
               parseResult(m.kindName, value)
               close()
             }}
@@ -2731,11 +2891,11 @@ function Dialog() {
       body = <Compare x={m.x} />
       break
     case 'diff':
-      title = '章节版本与恢复'
+      title = '草稿版本对照与恢复'
       body = <VersionPanel />
       break
     case 'versionArchive':
-      title = '第 ' + m.n + ' 章 · 历史版本'
+      title = '第 ' + m.n + ' 章 · 定稿历史版本'
       body = <VersionPanel archive={m.archive} />
       break
     case 'search':
@@ -2785,8 +2945,10 @@ const pages = {
   home: Home,
   shelf: Shelf,
   overview: Overview,
+  chapters: ChaptersView,
   write: Writing,
   review: Review,
+  revise: Revision,
   final: Finalization,
   settings: Settings,
   history: Versions,
@@ -2796,28 +2958,40 @@ function App() {
   useEffect(() => {
     bind(() => u((i) => i + 1))
     init().catch(error)
-    window.addEventListener('keydown', (e) => {
+    const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        set({ modal: null, focus: false })
+        if (S.modal) set({ modal: null })
+        else if (S.focus) set({ focus: false })
       }
-      if (e.ctrlKey && e.key === 's') {
+      if (e.ctrlKey && e.key.toLowerCase() === 's') {
         e.preventDefault()
         if (S.page === 'settings') {
-          document.getElementById('saveConnections')?.click()
+          if (saveSettingsAction && (S.settingsTab === 'ai' || S.settingsTab === 'sync')) {
+            saveSettingsAction().catch(error)
+          } else {
+            flush()
+              .then(() => toast('已保存'))
+              .catch(error)
+          }
           return
         }
         flush()
           .then(() => toast('已保存'))
           .catch(error)
       }
-      if (e.ctrlKey && e.key === 'k' && S.b) {
+      if (e.ctrlKey && e.key.toLowerCase() === 'k' && S.b) {
         e.preventDefault()
         modal('search')
       }
-    })
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
   const Page = pages[S.page]
   const name = nav.find((n) => n[0] === S.page)?.[1] || '我的书架'
+  const modalKey = S.modal
+    ? [S.modal.kind, S.modal.card?.id, S.modal.n, S.modal.i, S.modal.v?.id, S.modal.initial].join('-')
+    : ''
   return (
     <div className={'app ' + S.theme}>
       {!S.focus && <Side />}
@@ -2845,9 +3019,10 @@ function App() {
         )}
         <JobBar />
         <StageBar />
+        <BatchUndo />
         {(S.b || S.page === 'shelf') && <Page key={S.b?.id} />}
       </div>
-      {S.modal && <Dialog key={S.modal.kind} />}
+      {S.modal && <Dialog key={modalKey} />}
       {S.msg && (
         <div role="status" className="toast" onClick={() => set({ msg: '' })}>
           {S.msg}

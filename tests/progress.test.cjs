@@ -56,7 +56,8 @@ test('初稿先保存，再跳转一次，资料与模型回执可追溯，复�
     if (a.role === 'write') return attempt ? '第1章 渡口\n\n船尾的灯灭了。' : text
     return changes
   })
-  await e.resume()
+  await e.resume(false)
+  await e.pipeline()
   assert.equal(e.S.page, 'overview')
   assert.equal(e.S.notice, '本轮已完成')
   assert.equal(calls.length, 5)
@@ -86,7 +87,8 @@ test('关闭跟随或打开对话框时不切页，不关闭作者窗口，无�
       return a.role === 'write' ? text : a.role === 'review' ? ok : changes
     })
     e.setFollow(!!modal)
-    await e.resume()
+    await e.resume(false)
+    await e.pipeline()
     assert.equal(e.S.page, 'write')
     assert.equal(e.S.modal, modal)
     assert.equal(calls.length, 3)
@@ -99,7 +101,8 @@ test('中断审稿不写入预览，重开定位审核页，手动恢复只补�
     first.e.receiveProgress({ id: s.id, n: 1, requestId: a.requestId, delta: '只收到一部分' })
     throw Error('连接中断')
   })
-  await assert.rejects(first.e.resume(), /连接中断/)
+  await first.e.resume(false)
+  await assert.rejects(first.e.pipeline(), /连接中断/)
   const d = s.read().draft
   assert.equal(d.body, '灯灭了。')
   assert(!JSON.stringify(d).includes('只收到一部分'))
@@ -162,11 +165,7 @@ test('两类 API 的 SSE 处理中文分片、隐藏推理、断流和截断', a
     return { body: Array.from(buf, (x) => Buffer.from([x])) }
   }
   const chunk = { choices: [{ delta: { content: '灯🌊', reasoning_content: 'private' } }] }
-  const got = await readSSE(
-    packets([chunk, { choices: [{ finish_reason: 'stop' }] }, '[DONE]']),
-    false,
-    emit,
-  )
+  const got = await readSSE(packets([chunk, { choices: [{ finish_reason: 'stop' }] }, '[DONE]']), false, emit)
   assert.equal(got.choices[0].message.content, '灯🌊')
   await readSSE(
     packets([
@@ -185,7 +184,8 @@ test('定稿保留逐轮记录，快照恢复保留对照，回滚不会读到�
   const s = init(t)
   const { e } = setup(s, (a) => (a.role === 'write' ? text : a.role === 'review' ? ok : changes))
   const initial = s.read().versions[0].id
-  await e.resume()
+  await e.resume(false)
+  await e.pipeline()
   e.patchDraft({ noChanges: true }, false)
   await e.flush()
   const runs = s.read().draft.runs
@@ -209,18 +209,25 @@ test('选段任务停止后只重试选段，不能改动选段外正文，历�
   })
   await e.resume(false)
   e.patchDraft({ body: '门外。灯灭了。散场。' })
-  await assert.rejects(e.task('selection', '', { start: 3, end: 7, text: '灯灭了。' }))
+  e.S.config.review.type = 'off'
+  await e.enterReview()
+  await e.enterRevision()
+  e.patchDraft({ revisionRemark: '改写选文' }, false)
+  await assert.rejects(e.propose('selection', [], { start: 3, end: 7, text: '灯灭了。' }))
   assert(!JSON.stringify(s.read().draft).includes('secret'))
   failed = false
   await e.retryStep()
   assert.equal(calls.length, 2)
+  assert.equal(s.read().draft.body, '门外。灯灭了。散场。')
+  await e.chooseProposal(true)
   assert.equal(s.read().draft.body, '门外。天亮了。散场。')
 })
 test('关闭审稿后不产生审稿轮次，重新审稿独立计数', async (t) => {
   const s = init(t)
   const { e, calls } = setup(s, (a) => (a.role === 'write' ? text : a.role === 'review' ? ok : changes))
   e.S.config.review.type = 'off'
-  await e.resume()
+  await e.resume(false)
+  await e.pipeline()
   assert.deepEqual(
     calls.map((x) => x.role),
     ['write', 'plan'],
@@ -254,7 +261,8 @@ test('两次修订按轮留存，未解决和新发现单列，显示开关不�
     e.S.b.rounds = 2
     e.edit({ strategy: 'deep' })
     e.setFollow(follow)
-    await e.resume()
+    await e.resume(false)
+    await e.pipeline()
     const d = s.read().draft
     assert.deepEqual(
       d.runs.map((x) => x.round),
