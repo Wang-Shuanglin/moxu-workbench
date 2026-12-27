@@ -395,6 +395,13 @@ class Shelf {
     )
       throw Error('请完成标题、正文、情节摘要及人工审核')
     if (!d.changes?.length && !d.noChanges) throw Error('请确认本章无总览变化，或补充待更新内容')
+    if (b.limits?.strictWordCount) {
+      const len = d.body.replace(/\s/g, '').length
+      if (b.limits.min && len < b.limits.min)
+        throw Error('已开启字数严格校验：当前 ' + len + ' 字，低于下限 ' + b.limits.min + ' 字')
+      if (b.limits.max && len > b.limits.max)
+        throw Error('已开启字数严格校验：当前 ' + len + ' 字，超出上限 ' + b.limits.max + ' 字')
+    }
     const blocked = qualityBlock(d)
     if (blocked) throw Error(blocked)
     const chapters = this.chapters()

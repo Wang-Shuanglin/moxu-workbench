@@ -1,4 +1,4 @@
-import { Revision, Proposal } from './revision'
+import { Revision, Proposal, WordCountBanner } from './revision'
 import { PaperShell, ChapterBadge } from './paper'
 import { providerLabel, ROLE_NAMES, EFFORT_NAMES, roleConnectionLabel } from './terms'
 import {
@@ -116,7 +116,7 @@ import {
   roleOf,
   online,
 } from './engine'
-import { roles, groups, statuses, context, localReview, effectiveLimits, count, uid } from './model'
+import { roles, groups, statuses, context, localReview, effectiveLimits, wordCountStatus, count, uid } from './model'
 import { JobBar, FlowPanel, DraftPreview, Compare, Follow, RunHistory } from './progress'
 import './style.css'
 let saveSettingsAction: (() => Promise<void>) | null = null
@@ -275,7 +275,7 @@ function Side() {
       <div className="grow" />
       <div className="railfoot">
         <span className="dot" />
-        本地作品库 <span className="push">v1.9.0</span>
+        本地作品库 <span className="push">v1.9.1</span>
       </div>
     </aside>
   )
@@ -1186,6 +1186,7 @@ function Writing() {
   const b = S.b,
     d = b.draft
   if (!d) return null
+  const wc = wordCountStatus(count(d.body), b)
   return (
     <div className={'writing ' + (S.focus ? 'focus' : '')}>
       <PaperShell
@@ -1202,6 +1203,7 @@ function Writing() {
         livePreview={S.live?.kind === 'write' ? <DraftPreview /> : null}
         onOpenDiff={() => modal('diff')}
         onExport={() => modal('manuscript', { initial: 'draft', n: d.n })}
+        footLeftExtra={d.body.trim() && wc.label ? wc.label : undefined}
         statusText={S.live ? '任务中 · 只读' : S.saving ? '保存中' : '本地已保存'}
         footRight={
           <div className="row wrap">
@@ -1247,6 +1249,7 @@ function Writing() {
           ) : S.side === '任务' ? (
             <div className="stack compact">
               <Handoff />
+              <WordCountBanner body={d.body} disabled={!!S.busy || !!d.proposal || !!interruptedStep(d)} />
               <Rule
                 right={
                   <Btn kind="plain" click={() => go('settings', { settingsTab: 'ai' })}>
@@ -1620,6 +1623,7 @@ function FinalChecks() {
     requestAnimationFrame(() => document.querySelector('.finalChecks>.stack')?.scrollTo(0, 0))
   }
   const severe = outstanding(d).length
+  const wc = wordCountStatus(count(d.body), b)
   return (
     <aside className="reviewSide finalChecks">
       <div className="reviewJump">
@@ -1647,6 +1651,11 @@ function FinalChecks() {
         ) : (
           <>
             <CheckList />
+            {!wc.ok && (
+              <div className="warning">
+                当前正文 {count(d.body)} 字（{wc.label}）。如需调整篇幅，可返回撰写或修订页一键控字。
+              </div>
+            )}
             {severe > 0 && <div className="warning">仍有 {severe} 条严重意见，请先回审核页核对。</div>}
             {d.stale && (
               <div className="warning">
@@ -2443,7 +2452,18 @@ function Settings() {
                 />
                 检查正文非白名单英文词
               </label>
+              <label className="tick">
+                <input
+                  type="checkbox"
+                  checked={!!limits.strictWordCount}
+                  onChange={(e) => updateLimits({ strictWordCount: e.target.checked })}
+                />
+                定稿前严格校验字数范围（不达标禁止定稿）
+              </label>
             </div>
+            <small>
+              以上字数范围、对话占比、提醒词、标题与英文规则会自动写入起草、规划和修订的硬性约束，并在审核页执行本地检查。
+            </small>
             <div>
               <Btn click={() => modal('materials')}>配置 AI 参考资料范围</Btn>
             </div>

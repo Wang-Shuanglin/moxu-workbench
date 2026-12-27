@@ -154,3 +154,89 @@ test('排版偏好同步与章节阅读独立进入 chapters 页面', async (t) 
   assert.equal(e.S.page, 'chapters')
   assert.equal(e.S.reading.n, 1)
 })
+
+test('章纲规划与撰写起草自动注入硬性字数配额及其他已启用写作规则', async (t) => {
+  const { e } = init(t, () => assert.fail('不得调用模型'))
+  e.S.config = {}
+  e.edit({
+    limits: {
+      min: 3800,
+      max: 4300,
+      ban: '仿佛,宛如',
+      dialogueMin: 20,
+      dialogueMax: 30,
+      singleTitle: true,
+      checkEnglish: true,
+      englishWhitelist: 'LED',
+      contextBudget: 11000,
+      strictWordCount: false,
+    },
+  })
+  await e.resume(false)
+  const goalPrompt = await e.makePrompt('goal', '拟定章纲')
+  assert.match(goalPrompt, /【本章篇幅规划约束】/)
+  assert.match(goalPrompt, /3800–4300/)
+  assert.match(goalPrompt, /4050/)
+
+  const writePrompt = await e.makePrompt('write', '')
+  assert.match(writePrompt, /【本章硬性写作约束】/)
+  assert.match(writePrompt, /3800–4300/)
+  assert.match(writePrompt, /20%–30%/)
+  assert.match(writePrompt, /仿佛、宛如/)
+  assert.match(writePrompt, /单一核心意象/)
+  assert.match(writePrompt, /LED/)
+})
+
+test('修订超字数正文时解除“保留无关段落”矛盾指令，并支持专项控字候选稿', async (t) => {
+  let lastPrompt = ''
+  const { e } = init(t, (a) => {
+    if (a.role === 'review') return JSON.stringify({ report: '审核完成', issues: [] })
+    lastPrompt = a.prompt
+    return '第1章 灯塔\n\n精简后的合规正文内容。'
+  })
+  e.edit({ limits: { min: 10, max: 20, ban: '' } })
+  await e.resume(false)
+  e.patchDraft({ title: '灯塔', body: '这是一段非常冗长而且远远超过上限字数限制的测试正文内容用于验证修订协议。' })
+  await e.enterReview()
+  const localIssue = e.reviewItems(e.S.b).find((x) => x.message.includes('超出本书目标'))
+  assert.ok(localIssue)
+  e.patchDraft({ accepted: [localIssue.key] }, false)
+  await e.enterRevision()
+
+  await e.propose('revise', [localIssue.key])
+  assert.ok(!lastPrompt.includes('保留无关段落'))
+  assert.match(lastPrompt, /字数红线（篇幅优先）/)
+  assert.match(lastPrompt, /超出上限/)
+  assert.ok(e.S.b.draft.proposal)
+
+  await e.chooseProposal(false)
+  await e.proposeWordCount()
+  assert.match(lastPrompt, /【专项字数精简】/)
+  assert.ok(e.S.b.draft.proposal)
+  await e.chooseProposal(true)
+  assert.equal(e.S.b.draft.body, '精简后的合规正文内容。')
+})
+
+test('开启 strictWordCount 时前后双层拦截字数不达标的定稿，达标后放行', async (t) => {
+  const { e, s } = init(t, () => assert.fail('不得联网'))
+  e.S.config = {}
+  e.edit({ limits: { min: 15, max: 30, ban: '', strictWordCount: true } })
+  await e.resume(false)
+  e.patchDraft({ title: '短章', body: '太短了。' })
+  await e.enterReview()
+  await e.enterFinal()
+  e.patchDraft({ summary: '短章摘要', noChanges: true }, false)
+  await e.flush()
+  assert.match(e.finishBlock(e.S.b.draft), /字数严格校验/)
+  assert.throws(() => s.finish(1, s.meta().revision, false), /字数严格校验/)
+
+  await e.enterRevision()
+  e.patchDraft({ body: '现在把这一章的内容补充到符合十五字以上三十字以下的范围。' })
+  await e.enterFinal()
+  e.patchDraft({ noChanges: true }, false)
+  e.revalidate()
+  await e.flush()
+  assert.equal(e.finishBlock(e.S.b.draft), '')
+  await e.finish(false)
+  assert.equal(s.read().latest, 1)
+})

@@ -18,7 +18,18 @@ import {
   conflicts,
   keyOf,
 } from './policy.mjs'
-import { context, askText, extract, count, groups, localReview, uid, newDraft } from './model'
+import {
+  context,
+  askText,
+  extract,
+  count,
+  groups,
+  localReview,
+  effectiveLimits,
+  wordCountStatus,
+  uid,
+  newDraft,
+} from './model'
 export const bridge = (window as any).mx
 export const run = (op, a = {}) => bridge.run(op, a)
 export const S: any = {
@@ -274,6 +285,10 @@ export function finishBlock(d) {
   if (d.auto || d.pendingStep) return '请继续未完成的任务，或转为手动'
   if (d.accepted?.length) return '请执行已采纳意见，或清空选择'
   if (!d.title.trim() || !d.body.trim()) return '请补齐标题和正文'
+  if (S.b?.limits?.strictWordCount) {
+    const wc = wordCountStatus(count(d.body), S.b)
+    if (!wc.ok) return '已开启字数严格校验：' + wc.label
+  }
   if (!d.summary.trim()) return '请填写本章情节摘要'
   const issue = qualityBlock(d) || (S.b?.draft === d && ledgerScan(S.b).findings.find((x) => x.stop)?.message)
   if (issue) return issue
@@ -666,14 +681,27 @@ export async function propose(kind = 'revise', keys: string[] = [], selection?: 
     return toast('选文已变化，请重新选择')
   if (kind === 'selection' && !selection) return toast('请先在正文中选择需要改写的文字')
   if (kind !== 'write' && !fixes.length && !d.revisionRemark?.trim()) return toast('请勾选意见或填写修订要求')
+  const adjustLength =
+    kind === 'revise' &&
+    (fixes.some((x) => /字数|删减|补足|超出本书目标|低于本书目标|拆章/.test(x.message)) ||
+      /字数|压缩|删减|精简|扩写|补足/.test(d.revisionRemark || '') ||
+      !wordCountStatus(count(d.body), S.b).ok)
   const remark =
     kind === 'write'
-      ? ['请依据创作目标重新撰写本章，另写一版完整正文。', d.remark].join('\n')
+      ? ['请依据创作目标重新撰写本章，另写一版完整正文，并严格控制在目标字数范围内。', d.remark]
+          .filter(Boolean)
+          .join('\n')
       : [
-          selection ? '只返回替换选文，保持前后衔接。' : '只按所选意见修改，保留无关段落。',
+          selection
+            ? '只返回替换选文，保持前后衔接。'
+            : adjustLength
+              ? '请以目标字数与所选意见为核心整体修订本章。为使总字数严格达标，请大刀阔斧删减重复描写、压缩冗余过渡，必要时可将后半段次要支线顺延至下章。'
+              : '只按所选意见修改，保留无关段落。',
           '作者意见优先。',
           d.revisionRemark,
-          JSON.stringify(fixes.map(({ source, quote, message }) => ({ source, quote, message }))),
+          fixes.length
+            ? JSON.stringify(fixes.map(({ source, quote, message }) => ({ source, quote, message })))
+            : '',
         ]
           .filter(Boolean)
           .join('\n')
@@ -682,6 +710,32 @@ export async function propose(kind = 'revise', keys: string[] = [], selection?: 
       fixes,
       remark,
       label: kind === 'write' ? '重新撰写' : names[kind],
+    })
+    set({ inspect: false, side: '任务' })
+  } finally {
+    endFlow()
+  }
+}
+export async function proposeWordCount() {
+  const d = S.b?.draft
+  if (!d || S.busy || S.lock || !d.body.trim() || d.proposal || interruptedStep(d)) return
+  if (!online('write')) return toast('请先配置撰写 AI，或手动调整字数')
+  const curLen = count(d.body)
+  const wc = wordCountStatus(curLen, S.b)
+  if (wc.ok) return toast('当前正文已符合目标字数范围')
+  const range = (wc.min || '不限') + ' 至 ' + (wc.max || '不限')
+  const isLong = wc.dir === 'long'
+  const remark = isLong
+    ? `【专项字数精简】当前正文为 ${curLen} 字（去空白含标点），超出上限 ${wc.diff} 字。请将本章压缩至 ${range} 字之间（推荐约 ${wc.target} 字），至少删减 ${wc.diff} 字。保留核心情节推进、关键对话与重要伏笔；大刀阔斧删减重复动作、冗长铺垫与过度解释，必要时在自然悬念处提前收束本章，把多余后半段戏份留待下一章。只返回完整精简后的正文（首行为“第${d.n}章 标题”）。`
+    : `【专项字数补足】当前正文为 ${curLen} 字（去空白含标点），低于下限 ${wc.diff} 字。请将本章自然扩充至 ${range} 字之间（推荐约 ${wc.target} 字），至少增补 ${wc.diff} 字。通过补充具体的环境细节、动作过程、人物微表情与有效对话来丰富场景，不要空洞注水或提前透支后续卷纲。只返回完整正文（首行为“第${d.n}章 标题”）。`
+  const fromWrite = S.page === 'write'
+  const proposalKind = fromWrite ? 'write' : 'revise'
+  try {
+    await step('revise', ++generation, remark, undefined, undefined, 'proposal', {
+      fixes: [],
+      remark,
+      proposalKind,
+      label: isLong ? '专项压缩字数' : '专项扩写字数',
     })
     set({ inspect: false, side: '任务' })
   } finally {
@@ -883,11 +937,81 @@ export function choose(id, on) {
     omit: [...b.omit.filter((i) => i !== id), ...(on ? [] : [id])],
   })
 }
+function writingConstraints(b, kind) {
+  const l = effectiveLimits(b)
+  const lines: string[] = []
+  const hasWordLimit = !!(l.min || l.max)
+  const range = (l.min || '不限') + '–' + (l.max || '不限')
+  const target =
+    l.min && l.max ? Math.round((l.min + l.max) / 2) : l.max ? Math.round(l.max * 0.9) : Math.round(l.min * 1.1)
+
+  if (kind === 'goal' || kind === 'outline') {
+    if (hasWordLimit) {
+      lines.push(
+        `单章篇幅配额：正文目标为 ${range} 字（推荐约 ${target} 字，去空白含标点）。请严格按此容量规划本章 2–4 个核心场景并为各场景大致分配篇幅，切勿把多章戏份塞入同一章；超出单章容量的冲突请明确留待下一章。`,
+      )
+    }
+    return lines.length ? '【本章篇幅规划约束】\n' + lines.join('\n') : ''
+  }
+
+  if (!['write', 'revise'].includes(kind)) return ''
+
+  if (hasWordLimit) {
+    if (kind === 'write') {
+      lines.push(
+        `字数红线（必须严格执行）：全文去空白字符（含标点）必须落在 ${range} 字之间，理想落点约 ${target} 字。动笔前请按总字数切分 2–4 个核心场景的篇幅配额，严格控制描写与对话密度；当正文推进至上限约 90% 时，必须在当前场景的自然悬念处利落收尾，把尚未展开的后续事件顺延至下一章，严禁为了写完所有细节而突破上限，也不得凑字注水。`,
+      )
+    } else {
+      const curLen = count(b.draft?.body || '')
+      const wc = wordCountStatus(curLen, b)
+      if (!wc.ok && wc.dir === 'long') {
+        lines.push(
+          `字数红线（篇幅优先）：当前草稿共 ${curLen} 字，超出上限 ${wc.diff} 字。修订后的最终正文必须压缩至 ${range} 字之间（推荐约 ${target} 字，去空白含标点）。请以篇幅达标为最高优先级，积极合并重复描写、精简冗余过渡段，必要时可将后半段次要支线顺延至下一章；修补其他问题时须同步等量删减，严禁越改越长。`,
+        )
+      } else if (!wc.ok && wc.dir === 'short') {
+        lines.push(
+          `字数红线（需补足篇幅）：当前草稿共 ${curLen} 字，低于下限 ${wc.diff} 字。修订后的最终正文须补足至 ${range} 字之间（推荐约 ${target} 字，去空白含标点），通过丰富动作、感官描写与有效对话自然扩展，避免空洞重复。`,
+        )
+      } else {
+        lines.push(
+          `字数红线：当前草稿 ${curLen} 字已在目标范围内，修订后须继续保持在 ${range} 字之间（去空白含标点），补充细节时须同步收紧其他冗余表达，避免超标。`,
+        )
+      }
+    }
+  }
+  if (l.dialogueMin || l.dialogueMax) {
+    const dRange =
+      l.dialogueMin && l.dialogueMax
+        ? l.dialogueMin + '%–' + l.dialogueMax + '%'
+        : l.dialogueMin
+          ? '不低于 ' + l.dialogueMin + '%'
+          : '不超过 ' + l.dialogueMax + '%'
+    lines.push('对话占比：控制在 ' + dRange + ' 左右。')
+  }
+  if (l.singleTitle) lines.push('章节标题：采用单一核心意象，避免“A与B / A和B”双意象并列标题。')
+  const bans = l.ban
+    .split(/[,，、\n]/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+  if (bans.length) lines.push('避免使用以下提醒词：' + bans.join('、') + '。')
+  if (l.checkEnglish) {
+    const wl = l.englishWhitelist
+      .split(/[,，、\s\n]+/)
+      .map((x) => x.trim())
+      .filter(Boolean)
+    lines.push(
+      wl.length ? '英文限制：除白名单（' + wl.join('、') + '）外避免夹杂英文缩写或字母。' : '英文限制：正文中避免夹杂英文缩写或字母。',
+    )
+  }
+  return lines.length ? '【本章硬性写作约束】\n' + lines.map((x, i) => i + 1 + '. ' + x).join('\n') : ''
+}
 export async function makePrompt(kind, remark = '', selection = '', job: any = null) {
   const b = S.b,
     d = b.draft
+  const rawKind = kind
   const audit = kind === 'ledger'
   if (audit) kind = 'changes'
+  if (kind === 'goal' || kind === 'outline') kind = 'plan'
   const items = context(b, kind === 'plan' ? remark : '', kind).filter((c) => c.selected)
   const chunks = []
   for (const c of items) {
@@ -913,10 +1037,12 @@ export async function makePrompt(kind, remark = '', selection = '', job: any = n
         txt,
     )
   }
+  const lim = effectiveLimits(b)
   let quota =
-    b.limits.min || b.limits.max
-      ? '字数范围 ' + (b.limits.min || '不限') + ' 至 ' + (b.limits.max || '不限')
+    lim.min || lim.max
+      ? '字数范围 ' + (lim.min || '不限') + ' 至 ' + (lim.max || '不限')
       : ''
+  const hardConstraints = writingConstraints(b, rawKind)
   return [
     audit
       ? '核验总览有无遗漏或冲突。对照正文、正式资料和作者已列变化，禁止重复提议已经拒绝的项目。同一人物优先比对动态台账，保留长期人设。只返回 JSON {"findings":[{"group":"人物或道具或情节或伏笔或世界","title":"准确资料名","text":"补正后的完整记录","quote":"正文逐字原句","reason":"遗漏或冲突原因"}]}，没有问题时返回空数组。已有记录不要改名。'
@@ -975,6 +1101,7 @@ export async function makePrompt(kind, remark = '', selection = '', job: any = n
     ...chunks,
     d?.body ? '当前草稿（未定稿）：\n' + d.title + '\n' + d.body : '',
     selection ? '需改写的原文：' + selection : '',
+    hardConstraints,
     remark ? '补充要求：' + remark : '',
   ]
     .filter(Boolean)
@@ -1414,12 +1541,7 @@ async function step(kind, token, remark = '', selection?, after?, mode = 'single
         )))
   try {
     await flush()
-    const prompt = await makePrompt(
-      kind === 'goal' || kind === 'outline' ? 'plan' : kind,
-      remark,
-      selection?.text,
-      job,
-    )
+    const prompt = await makePrompt(kind, remark, selection?.text, job)
     if (token !== generation) throw Error('已停止')
     if (!current()) throw Error('准备期间稿件或资料变动，未发送请求。')
     const cacheKey = job && ['review', 'changes', 'ledger'].includes(kind) ? await jobKey(job, prompt) : null
@@ -1510,7 +1632,7 @@ async function step(kind, token, remark = '', selection?, after?, mode = 'single
     } else if (kind === 'goal') {
       if (!text.trim()) throw Error('未返回章纲')
       patchDraft({ goal: text }, false)
-    } else if (mode === 'proposal') stageProposal(before, kind, text, selection, job.fixes)
+    } else if (mode === 'proposal') stageProposal(before, job?.proposalKind || kind, text, selection, job.fixes)
     else result = parseResult(kind, text, selection, 'ai')
     const details = job ? completedDetails(job, before, text) : null
     if (kind === 'review')

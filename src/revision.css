@@ -3,65 +3,29 @@
   flex: 1;
   min-height: 0;
   min-width: 0;
-  grid-template-columns: clamp(244px, 20vw, 330px) minmax(0, 1fr) clamp(288px, 25vw, 410px);
+  grid-template-columns: minmax(0, 1fr) clamp(356px, 33vw, 510px);
 }
 .revision18.focus {
   grid-template-columns: minmax(0, 1fr);
 }
-.revision18 .queue18,
-.revision18 .compare18,
-.assistant > .proposal18 {
-  min-width: 0;
-  min-height: 0;
-  overflow: auto;
-  background: var(--nav);
-  padding: 18px 15px;
-  gap: 14px;
-  justify-content: flex-start;
-  overflow-wrap: anywhere;
-}
-.revision18 .queue18 {
-  border-right: 1px solid var(--line);
-}
-.revision18 .compare18 {
-  border-left: 1px solid var(--line);
-}
-.revision18 .stack > * {
-  flex-shrink: 0;
-}
 .revision18 .empty18,
 .fix18 {
-  padding: 14px;
+  padding: 13px 14px;
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: 12px;
-  line-height: 1.8;
+  line-height: 1.75;
 }
 .fix18 p {
-  margin: 10px 0;
+  margin: 8px 0;
 }
 .fix18 .row {
   gap: 8px;
   font-size: 12px;
 }
 .fix18 .btn {
-  padding: 5px 8px;
-}
-.revision18 .sheet {
-  padding: 18px clamp(16px, 2vw, 40px) 8px;
-}
-.revision18 .toolbar {
-  padding: 8px 10px;
-  gap: 3px;
-  flex-wrap: wrap;
-}
-.revision18 .toolbar button {
-  padding: 4px 5px;
-  font-size: 12px;
-  gap: 3px;
-}
-.revision18 .switch18 {
-  display: none;
+  padding: 5px 9px;
+  min-height: 30px;
 }
 .revisionFootRight {
   display: flex;
@@ -90,26 +54,59 @@
   color: var(--soft);
   margin: 14px 0;
 }
-@media (max-width: 1280px) {
-  .revision18 {
-    grid-template-columns: minmax(0, 1fr) clamp(292px, 32vw, 366px);
-  }
-  .revision18 .paper {
-    grid-row: 1;
-    grid-column: 1;
-  }
-  .revision18 .queue18,
-  .revision18 .compare18 {
-    grid-row: 1;
-    grid-column: 2;
-    border-left: 1px solid var(--line);
-    border-right: 0;
-  }
-  .revision18 .switch18 {
-    display: inline-flex;
-  }
-  .revision18.compareOpen .queue18,
-  .revision18:not(.compareOpen) .compare18 {
-    display: none;
+.reviseActionBar {
+  display: flex;
+  flex-direction: column;
+}
+.reviseStep {
+  padding: 12px 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.reviseStep small {
+  font-size: 11px;
+  color: var(--soft);
+}
+.reviseConfirm {
+  border-top: 1px dashed var(--line);
+  padding: 9px 14px 12px;
+  background: var(--nav);
+}
+.reviseConfirm .row {
+  justify-content: flex-end;
+}
+.wordAlert {
+  background: var(--cream);
+  border-color: color-mix(in srgb, var(--warn) 35%, var(--line));
+  color: var(--warn);
+}
+.wordAlert b {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--warn);
+}
+.wordAlert p {
+  margin: 6px 0 8px;
+  color: var(--ink);
+}
+.wordBadge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-weight: 600;
+}
+.wordBadge.ok {
+  background: var(--tint);
+  color: var(--green);
+}
+.wordBadge.warn {
+  background: var(--cream);
+  color: var(--warn);
+}
+@media (max-width: 1190px) {
+  .revision18:not(.focus) {
+    grid-template-columns: minmax(0, 1fr) 330px;
   }
 }

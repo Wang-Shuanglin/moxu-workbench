@@ -29,6 +29,7 @@ function start(title) {
       singleTitle: false,
       englishWhitelist: '',
       contextBudget: 19000,
+      strictWordCount: false,
     },
     allow: ['人物', '道具', '世界', '伏笔', '大纲', '情节', '规则', '前文'],
     pins: [],

@@ -1839,6 +1839,9 @@ kbd {
   gap: 4px;
   padding: 9px;
 }
+.reviewJump.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 .reviewJump button {
   font-size: 12px;
   gap: 3px;

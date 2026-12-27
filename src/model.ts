@@ -47,6 +47,46 @@ export function effectiveLimits(b) {
     englishWhitelist: String(l.englishWhitelist || ''),
     checkEnglish: l.checkEnglish !== undefined ? !!l.checkEnglish : !!String(l.englishWhitelist || '').trim(),
     contextBudget: Number(l.contextBudget) > 0 ? Number(l.contextBudget) : 19000,
+    strictWordCount: !!l.strictWordCount,
+  }
+}
+export function wordCountStatus(len: number, b) {
+  const l = effectiveLimits(b)
+  if (!l.min && !l.max) return { ok: true, dir: '', diff: 0, min: 0, max: 0, target: 0, label: '' }
+  const target =
+    l.min && l.max ? Math.round((l.min + l.max) / 2) : l.max ? Math.round(l.max * 0.9) : Math.round(l.min * 1.1)
+  if (l.min && len < l.min) {
+    const diff = l.min - len
+    return {
+      ok: false,
+      dir: 'short',
+      diff,
+      min: l.min,
+      max: l.max,
+      target,
+      label: '低于下限 ' + diff + ' 字（目标 ' + (l.min || '不限') + '–' + (l.max || '不限') + '）',
+    }
+  }
+  if (l.max && len > l.max) {
+    const diff = len - l.max
+    return {
+      ok: false,
+      dir: 'long',
+      diff,
+      min: l.min,
+      max: l.max,
+      target,
+      label: '超出上限 ' + diff + ' 字（目标 ' + (l.min || '不限') + '–' + (l.max || '不限') + '）',
+    }
+  }
+  return {
+    ok: true,
+    dir: '',
+    diff: 0,
+    min: l.min,
+    max: l.max,
+    target,
+    label: '符合目标（' + (l.min || '不限') + '–' + (l.max || '不限') + '）',
   }
 }
 export function localReview(b) {
@@ -242,8 +282,8 @@ export function extract(s) {
 }
 export const askText = {
   plan: '作为总览编辑，按作者需求给出可操作的情节设计或设定建议，标明与已定稿的冲突。用简洁中文回答。',
-  write: '只输出小说正文，首行为“第N章 标题”，随后空行分段，不要解释或编者按。',
-  revise: '根据审稿意见修订当前章，保留其他情节和风格，返回完整章节，首行为“第N章 标题”。',
+  write: '只输出小说正文，首行为“第N章 标题”，随后空行分段，不要解释或编者按。严格遵守本章字数上限与下限。',
+  revise: '根据审稿意见修订当前章，返回完整章节，首行为“第N章 标题”，不要解释或编者按。',
   selection: '只重写指定片段，仅返回替代文字，不要标题和说明。',
   review:
     '独立审核本章，核对人物知情、时间地点、物品消耗、情节因果、伏笔、文风与节奏。仅返回 JSON {"issues":[{"quote":"正文逐字摘录","message":"前文出处、问题及修改建议","category":"剧情逻辑、人物一致性、时间与空间、道具与资源、世界观、伏笔、文笔与表达、阅读体验中选一项","severity":"严重、重要、建议、提示中选一项","basis":"对应资料和依据","fresh":false}],"report":"整体判断","checked":["实际核对的项目"],"recheck":[{"index":1,"status":"已解决或仍有问题或未确认","evidence":"当前稿的核对依据"}]}。正常则 issues 为空数组。初审 recheck 为空数组，复审逐项对应上轮序号，确认本次新发现的问题才标 fresh 为 true。',
